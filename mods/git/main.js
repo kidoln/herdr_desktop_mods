@@ -41,7 +41,12 @@
 // since the strip belongs to the repository on screen). A
 // write that fails puts git's own message in a strip along the panel's bottom edge,
 // and the strip's X takes it down -- Escape too, and the next write replaces it --
-// so a refusal no longer waits for a change of folder to clear.
+// so a refusal no longer waits for a change of folder to clear. A rebase left
+// mid-flight (a conflict, or a sync that could not finish) is not a refusal but a
+// state: a bar above the commit box says so and carries the Continue and Abort the
+// terminal would otherwise be needed for. Continue takes git's message as it
+// stands; Abort asks once more, since it throws away the resolutions made since
+// the rebase stopped.
 //
 // Clicking a file (or a file inside a commit) does not draw its diff here: it hands
 // the comparison to the `git-diff` tab in the main area — side by side, or a single
@@ -70,7 +75,7 @@
 
 import { View, div, svg, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Popup, HoverCard, ScrollHandle } from "gpui-base";
-import { spaces, panes, focused, exec, watchFolder, theme, settings, shared, setShared, run, props, openOverlay, closeOverlay, notify } from "herdr";
+import { spaces, panes, focused, exec, watchFolder, theme, settings, shared, setShared, run, props, openOverlay, closeOverlay, notify, readTextFile } from "herdr";
 
 // The last folder a terminal named, so the git-diff tab (a mod tab with no
 // terminal of its own) keeps the panel on the repository it was following.
@@ -456,6 +461,7 @@ export default class Git extends View {
     this.resize = null; this.confirm = null; this.confirmAll = false; this.hovered = null;
     this.msgH = null; this.msgDrag = null;
     this.error = null; this.notRepo = false; this.note = null; this.limited = false;
+    this.rebase = null; this.rebaseConfirm = false;
     // A copy without one live space is a `herdr-app check` harness, not the
     // panel on screen: it must not clear what the panel published.
     if (spaces().length) this.publishCounts();
@@ -535,6 +541,25 @@ export default class Git extends View {
           upstream = up.stdout.trim();
           const cnt = await g(["rev-list", "--left-right", "--count", "HEAD...@{upstream}"]);
           if (cnt.code === 0) { const [a, b] = cnt.stdout.trim().split(/\s+/); ahead = Number(a) || 0; behind = Number(b) || 0; }
+        }
+
+        // A rebase stopped mid-flight -- a conflict, or a sync that could not go
+        // on -- is a state, not an error: git refuses every write until it is
+        // continued or aborted, so each button would otherwise repeat the same
+        // refusal. `--absolute-git-dir` finds the state directory in worktrees and
+        // submodules too, where `.git` is a file; `head-name` is written by both
+        // backends and only while a rebase is in progress, so its absence is the
+        // clean answer. Read, never written: the folder watch stays quiet.
+        let rebase = null;
+        const gd = await g(["rev-parse", "--absolute-git-dir"]);
+        if (gd.code === 0) {
+          const dir = gd.stdout.trim();
+          for (const kind of ["rebase-merge", "rebase-apply"]) {
+            const name = await readTextFile(`${dir}/${kind}/head-name`, { on }).catch(() => null);
+            if (name === null) continue;
+            rebase = { kind, branch: name.trim().replace(/^refs\/heads\//, "") || null };
+            break;
+          }
         }
 
         // Commit history across the branches, not just HEAD: hash, parents, author,
@@ -637,9 +662,14 @@ export default class Git extends View {
           this.commitView = null; this.branchPick = false; this.picked = new Set();
           this.message = ""; this.input.set_value("");
           this.confirm = null; this.confirmAll = false; this.hovered = null; this.note = null;
+          this.rebaseConfirm = false;
         }
         this.root = root; this.on = on; this.hasHead = head.code === 0; this.headSha = head.code === 0 ? head.stdout.trim() : null;
         this.branch = branch; this.upstream = upstream; this.ahead = ahead; this.behind = behind;
+        this.rebase = rebase;
+        // A rebase that ended (continued, aborted, or finished elsewhere) takes the
+        // pending Abort question with it, so the next one starts from a plain Abort.
+        if (!rebase) this.rebaseConfirm = false;
         this.remotes = remotes; this.lamps = lamps;
         this.localRefs = localRefs; this.remoteRefs = remoteRefs;
         this.commits = commits; this._graph = null;
@@ -902,25 +932,58 @@ export default class Git extends View {
   }
   push(cx) { this.mutate(cx, async (root, on) => this.fail(await this.git(root, on, this.pushArgs())), "push"); }
   pull(cx) { this.mutate(cx, async (root, on) => this.fail(await this.git(root, on, ["pull", "--ff-only"])), "pull"); }
-  // The commit box's sync button: pull, then push. The pull rebases, so a branch
-  // that has diverged from its upstream is replayed on the upstream's tip
-  // instead of stopping at git's "how to reconcile" refusal (a plain pull or
-  // --ff-only refuses such a branch); --autostash parks uncommitted changes
-  // around it and brings them back, so the press works right after committing
-  // only part of the tree. A conflict (or a failed autostash restore) stops the
-  // run with git's message, and nothing is pushed. With no upstream there is
-  // nothing to pull, and the push half publishes the branch (-u), exactly as
-  // `Publish` does.
+  // The commit box's sync button: pull, then push -- but only pull what is
+  // actually waiting upstream. Fetching first and counting is not politeness:
+  // `git rebase <upstream>` does not short-circuit on "Already up to date" when
+  // the range it would replay holds merge commits, so a plain `pull --rebase`
+  // rewrote every local commit (and dropped the merges) on a branch that was
+  // merely ahead. Three cases, in order: nothing behind pushes and never touches
+  // history; nothing ahead fast-forwards; a real divergence rebases, and
+  // --rebase=merges keeps the local merge commits that the default backend
+  // flattens away (pull spells it `--rebase=merges`; `--rebase-merges` is the
+  // rebase-side spelling and pull rejects it). --autostash parks uncommitted
+  // changes around the rebase and brings them back, so the press works right
+  // after committing only part of the tree. A conflict (or a failed autostash
+  // restore) stops the run with git's message, and nothing is pushed. With no
+  // upstream there is nothing to pull, and the push half publishes the branch
+  // (-u), exactly as `Publish` does.
   pullPush(cx) {
     this.mutate(cx, async (root, on) => {
-      if (this.upstream) this.fail(await this.git(root, on, ["pull", "--rebase", "--autostash"]), "Pull failed");
+      if (this.upstream) {
+        this.fail(await this.git(root, on, ["fetch", "--prune"]), "Fetch failed");
+        const cnt = await this.git(root, on, ["rev-list", "--left-right", "--count", "HEAD...@{upstream}"]);
+        this.fail(cnt, "Cannot count ahead/behind");
+        const [ahead, behind] = cnt.stdout.trim().split(/\s+/).map(Number);
+        if (behind > 0) {
+          if (ahead === 0) this.fail(await this.git(root, on, ["merge", "--ff-only", "@{upstream}"]), "Pull failed");
+          else this.fail(await this.git(root, on, ["pull", "--rebase=merges", "--autostash"]), "Pull failed");
+        }
+      }
       this.fail(await this.git(root, on, this.pushArgs()), "Push failed");
     }, "sync");
   }
 
+  // The rebase bar's two actions, both through `mutate` so the write is counted,
+  // serialized with every other write, and followed by a read that either shows
+  // the rebase gone or the next step. Continue accepts git's message as it stands
+  // (`core.editor=true`): a rebase step reuses the message it was given, and the
+  // panel has no editor to offer for it. Abort only runs on the second press --
+  // the first asks -- because what it throws away is the resolutions made since
+  // the rebase stopped.
+  rebaseContinue(cx) {
+    this.rebaseConfirm = false;
+    this.mutate(cx, async (root, on) =>
+      this.fail(await this.git(root, on, ["-c", "core.editor=true", "rebase", "--continue"]), "Cannot continue the rebase"));
+  }
+  rebaseAbort(cx) {
+    if (!this.rebaseConfirm) { this.rebaseConfirm = true; cx.notify(); return; }
+    this.rebaseConfirm = false;
+    this.mutate(cx, async (root, on) => this.fail(await this.git(root, on, ["rebase", "--abort"]), "Cannot abort the rebase"));
+  }
+
   key(e, cx) {
     if (e.key === "escape") {
-      if (this.confirmAll || this.confirm) { this.confirmAll = false; this.confirm = null; }
+      if (this.confirmAll || this.confirm || this.rebaseConfirm) { this.confirmAll = false; this.confirm = null; this.rebaseConfirm = false; }
       else if (this.typing) { this.typing = false; this.handle.focus(); }
       else if (this.branchPick) { this.branchPick = false; }
       else if (this.commitView) { this.commitView = null; }
@@ -1457,6 +1520,25 @@ export default class Git extends View {
         h_flex().flex_wrap().gap(7).children(specs.map((spec) => this.chipOf(t, spec, null)))));
   }
 
+  // A rebase the read found in progress: the state, the branch it replays, and
+  // the two ways out. It sits above the commit box (not in the note strip): it is
+  // not a refusal to dismiss, it stays until git is no longer mid-rebase.
+  rebaseBar(t) {
+    const name = this.rebase.branch ? ` of ${this.rebase.branch}` : "";
+    const confirming = this.rebaseConfirm;
+    return h_flex().id("git-rebase").flex_none().px(10).py(8).gap(8).items_center()
+      .bg(t.raised).border_b(1).border_color(t.border)
+      .child(icon("pull-push").size(13).text_color(t.ansi3))
+      .child(div().flex_1().min_w(0).text_size(11.5).text_color(confirming ? t.foreground : t.muted)
+        .child(confirming
+          ? `Abort the rebase${name}? The resolutions made since it stopped are lost.`
+          : `Rebase${name} in progress: resolve the conflicts, then Continue \u2014 or Abort.`))
+      .child(this.textButton("git-rebase-continue", "Continue", t.background, t.foreground, (cx) => this.rebaseContinue(cx), t))
+      .child(this.textButton("git-rebase-abort", confirming ? "Abort rebase" : "Abort",
+        confirming ? t.solid : t.background, confirming ? t.solid_foreground : t.foreground,
+        (cx) => this.rebaseAbort(cx), t));
+  }
+
   confirmAllBar(t) {
     return h_flex().flex_none().px(10).py(8).gap(8).items_center().bg(t.raised).border_b(1).border_color(t.border)
       .child(div().flex_1().text_size(12).text_color(t.foreground).child("Discard all changes?"))
@@ -1730,6 +1812,7 @@ export default class Git extends View {
       .on_mouse_up("left", (_e, cx) => this.resizeEnd(cx))
       .child(this.header(t))
       .when(Boolean(this.root) && Boolean(this.branch), (e) => e.child(this.branchRow(t)))
+      .when(Boolean(this.root) && Boolean(this.rebase), (e) => e.child(this.rebaseBar(t)))
       .when(Boolean(this.root), (e) => e.child(this.commitBox(t)))
       .when(this.confirmAll, (e) => e.child(this.confirmAllBar(t)))
       .when(!this.root, (e) => e.child(this.emptyState(t)))
