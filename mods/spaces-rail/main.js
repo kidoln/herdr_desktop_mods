@@ -5,7 +5,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout } from "herdr";
+import { spaces, machines, panes, run, openOverlay, exec, hc, notify, theme, shared, setShared, watchFolder, window, layout } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -18,6 +18,20 @@ function find(node, id) {
 
 // The sidebar's rail goes by its width, not a flag: dragging its edge narrows it too.
 const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
+
+// Machines the person disconnected: their name stays, and their spaces and
+// agents wait until Connect adds the machine back (see `machines.disconnected`).
+const disconnected = () => shared("machines.disconnected") ?? {};
+
+// What hc said about a failed machine command.
+function why(r) {
+  try {
+    const e = JSON.parse(r.stdout || r.stderr).error;
+    if (typeof e === "string") return e;
+    if (e?.message) return e.message;
+  } catch {}
+  return String(r.stderr || r.stdout || "It didn't work.").trim();
+}
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 // `ps`: panes(), read once by the caller (each read copies every pane).
@@ -67,6 +81,9 @@ export default class Spaces extends View {
     this.reconnecting = JSON.parse(localStorage.getItem("machines.reconnecting") ?? "{}");
     for (const state of Object.values(this.reconnecting)) state.busy = false;
     this.folded = new Set(JSON.parse(localStorage.getItem("machines.folded") ?? "[]"));
+    this.disconnecting = new Set(); // machines whose `hc machine rm` is running
+    this.connecting = null; // { name, busy, error } while a disconnected one is added again
+    this.hoverMachine = null; // the machine header under the pointer (the rail's power button)
     this.refreshMachines(cx);
     cx.timer.every(15000, cx => this.refreshMachines(cx));
     // Refresh only when the refs could have changed (see `due`).
@@ -89,7 +106,12 @@ export default class Spaces extends View {
     // Moved there: what it knew of that place may be old.
     const at = {};
     for (const s of sp) at[s.id] = where(s, ps);
-    const keys = new Set(Object.values(at).filter((k) => JSON.parse(k)[1]));
+    const off = disconnected();
+    // A disconnected machine's places aren't asked for; they are new again on Connect.
+    const keys = new Set(Object.values(at).filter((k) => {
+      const [on, cwd] = JSON.parse(k);
+      return cwd && !(on && off[on]);
+    }));
     const due = new Set([...keys].filter((k) => !(k in this.git)));
     for (const [id, k] of Object.entries(at)) if (this.at[id] && this.at[id] !== k && keys.has(k)) due.add(k);
     this.at = at;
@@ -124,7 +146,23 @@ export default class Spaces extends View {
 
   refreshMachines(cx) {
     cx.spawn(async cx => {
-      try { const r = await hc(["machine", "ls", "--json"]); if (r.code === 0) this.machines = (JSON.parse(r.stdout).machines ?? []).filter((m) => !m.temporary); } catch {}
+      try {
+        const r = await hc(["machine", "ls", "--json"]);
+        if (r.code === 0) {
+          this.machines = (JSON.parse(r.stdout).machines ?? []).filter((m) => !m.temporary);
+          // A disconnected machine that is listed again (added in Settings, or a
+          // stale record) is connected now: its record is no longer needed.
+          const off = { ...disconnected() };
+          let changed = false;
+          for (const m of this.machines) {
+            if (off[m.name] && !this.disconnecting.has(m.name)) {
+              delete off[m.name];
+              changed = true;
+            }
+          }
+          if (changed) setShared("machines.disconnected", off);
+        }
+      } catch {}
       cx.notify();
     });
   }
@@ -171,6 +209,68 @@ export default class Spaces extends View {
         state.busy = false;
       }
       localStorage.setItem("machines.reconnecting", JSON.stringify(this.reconnecting));
+      this.refreshMachines(cx);
+      cx.notify();
+    });
+  }
+
+  // Forget a machine here, keeping its name and how to reach it so Connect can
+  // add it back. Agents keep running there; their rows wait until then.
+  disconnect(name, cx) {
+    const machine = this.machines.find((m) => m.name === name);
+    if (!machine || this.disconnecting.has(name)) return;
+    const off = { ...disconnected(), [name]: { target: machine.target, via: !!machine.via, session: machine.session ?? null } };
+    this.disconnecting.add(name);
+    if (this.reconnecting[name]) {
+      delete this.reconnecting[name];
+      localStorage.setItem("machines.reconnecting", JSON.stringify(this.reconnecting));
+    }
+    setShared("machines.disconnected", off);
+    // Leave the space that goes away, so the window isn't left on a hidden one.
+    const active = spaces().find((s) => s.active);
+    if ((active?.machine ?? null) === name) {
+      const next = spaces().find((s) => (s.machine ?? null) !== name && !(s.machine && off[s.machine]));
+      if (next) run("space.select", { id: next.id });
+    }
+    cx.notify();
+    cx.spawn(async cx => {
+      const r = await hc(["machine", "rm", name, "--json"]).catch((e) => ({ code: 1, stdout: "", stderr: String(e) }));
+      this.disconnecting.delete(name);
+      if (r.code !== 0) {
+        const left = { ...disconnected() };
+        delete left[name];
+        setShared("machines.disconnected", left);
+        notify({ title: `Couldn't disconnect ${name}`, body: why(r), level: "error" });
+      }
+      this.refreshMachines(cx);
+      cx.notify();
+    });
+  }
+
+  // Add a disconnected machine back with the record kept at disconnect time.
+  connect(name, cx) {
+    const record = disconnected()[name];
+    if (!record || this.disconnecting.has(name) || (this.connecting?.name === name && this.connecting.busy)) return;
+    this.connecting = { name, busy: true, error: null };
+    cx.notify();
+    cx.spawn(async cx => {
+      const args = ["machine", "add"];
+      if (record.via) args.push("--via", record.target);
+      else args.push(record.target);
+      args.push("--name", name);
+      if (record.session) args.push("--session", record.session);
+      args.push("--json");
+      const r = await hc(args).catch((e) => ({ code: 1, stdout: "", stderr: String(e) }));
+      if (r.code !== 0) {
+        this.connecting = { name, busy: false, error: why(r) };
+      } else {
+        this.connecting = null;
+        const left = { ...disconnected() };
+        delete left[name];
+        setShared("machines.disconnected", left);
+        this.folded.delete(name);
+        localStorage.setItem("machines.folded", JSON.stringify([...this.folded]));
+      }
       this.refreshMachines(cx);
       cx.notify();
     });
@@ -291,15 +391,18 @@ export default class Spaces extends View {
       }
       this.ordering.machines = [...moved];
     }
-    return out.filter(r => this.shown.has(r.w.id));
+    const off = disconnected();
+    return out.filter(r => this.shown.has(r.w.id) && !(r.w.machine && off[r.w.machine]));
   }
 
   // The rows, under a header per machine once one isn't this computer.
   grouped(t, collapsed) {
     const rows = this.ordered();
     const draw = (r) => (collapsed ? this.compact(r, t) : this.row(r, t));
-    const remote = [...new Set([...rows.map(r => r.w.machine).filter(Boolean), ...this.machines.map(m => m.name), ...Object.keys(this.reconnecting)])].sort();
+    const off = disconnected();
+    const remote = [...new Set([...rows.map(r => r.w.machine).filter(Boolean), ...this.machines.map(m => m.name), ...Object.keys(this.reconnecting), ...Object.keys(off)])].sort();
     const loading = m => {
+      if (off[m]) return false;
       const layout = machines().find(k => k.name === m)?.layout;
       return layout === "loading" || (!layout && this.machines.some(k => k.name === m && k.state === "connected"))
         || spaces().some(s => (s.machine ?? null) === m && !this.shown.has(s.id));
@@ -311,25 +414,47 @@ export default class Spaces extends View {
       const mine = rows.filter((r) => (r.w.machine ?? null) === m);
       const repair = this.reconnecting[m];
       const machine = this.machines.find(k => k.name === m) ?? repair?.machine;
+      const away = !!off[m];
+      const conn = away && this.connecting?.name === m ? this.connecting : null;
       const connected = !m || machine?.state === "connected";
-      const rebuilt = this.rebuilt(machine) || !!repair;
+      const rebuilt = !away && (this.rebuilt(machine) || !!repair);
       const login = machine?.state === "needs_login" ? `hc machine login ${m}` : null;
       const folded = this.folded.has(m);
       const icon = svg(`mods/workspace-chrome/${m ? "server" : "monitor"}.svg`).size(13).flex_none();
       const badge = div().absolute().right(-3).bottom(-2).size(6).rounded(3).border_1().border_color(t.chrome).bg(connected ? t.ansi2 : t.dim);
+      const power = (size) => svg("mods/spaces-rail/power.svg").size(size).text_color(t.muted);
       const head = h_flex().id(`machine-${m ?? "local"}`).h(26).flex_none().px(collapsed ? 0 : 8).gap(7).items_center().text_size(11).text_color(t.dim)
-        .when(collapsed, el => el.mt(4).w(RAIL_CELL).justify_center().rounded(6).tooltip(login ? `${m} needs a login: run ${login}. Click for Copy.` : m ? `${m} · ${connected ? "connected" : (machine?.state ?? "asleep").replace(/_/g, " ")}` : "This computer"))
+        .when(collapsed, el => el.mt(4).w(RAIL_CELL).justify_center().rounded(6)
+          .tooltip(away ? `${m} is disconnected. Click to connect.` : login ? `${m} needs a login: run ${login}. Click for Copy.` : m ? `${m} · ${connected ? "connected" : (machine?.state ?? "asleep").replace(/_/g, " ")}` : "This computer"))
         .cursor_pointer().hover(s => s.bg(t.hover))
+        .on_hover((on, cx) => {
+          const next = on ? m : null;
+          if (this.hoverMachine !== next) { this.hoverMachine = next; cx.notify(); }
+        })
         .on_click((_e, cx) => {
+          if (away) { this.connect(m, cx); return; }
           if (collapsed && login) { run("app.settings", { section: "machines" }); return; }
           folded ? this.folded.delete(m) : this.folded.add(m);
           localStorage.setItem("machines.folded", JSON.stringify([...this.folded]));
           cx.notify();
         })
         .when(!collapsed, el => el.child(icon))
-        .when(collapsed, el => el.child(div().relative().flex_none().child(icon).when(Boolean(m), el => el.child(badge))))
+        .when(collapsed, el => el.child(div().relative().flex_none().child(icon)
+          .when(Boolean(m) && !(this.hoverMachine === m && machine && !away), el => el.child(badge))
+          .when(Boolean(m) && this.hoverMachine === m && machine && !away, el => el.child(div().id(`machine-off-${m}`)
+            .absolute().right(-4).top(-4).size(13).rounded(7).bg(t.chrome).flex().items_center().justify_center()
+            .cursor_pointer().tooltip(`Disconnect ${m} (its agents keep running there)`)
+            .on_click((_e, cx) => { cx.stop_propagation(); this.disconnect(m, cx); })
+            .child(power(9))))))
         .when(!collapsed, el => el.child(div().flex_1().truncate().child(m ?? "This computer"))
-          .when(!connected && !rebuilt && !login, el => el.child(div().flex_none().child((machine?.state ?? "asleep").replace(/_/g, " "))))
+          .when(!connected && !rebuilt && !login && !away, el => el.child(div().flex_none().child((machine?.state ?? "asleep").replace(/_/g, " "))))
+          .when(away, el => el.child(h_flex().flex_none().gap(4).items_center()
+            .when(Boolean(conn?.error), el => el.child(div().max_w(120).truncate().text_color(t.blocked).child(conn.error)))
+            .child(div().id(`machine-reconnect-${m}`).flex_none().px(4).rounded(4).text_color(conn?.error ? t.blocked : t.muted)
+              .hover(s => s.bg(t.hover).text_color(t.foreground))
+              .tooltip(conn?.error || `${m} is disconnected. Click to connect again.`)
+              .on_click((_e, cx) => { cx.stop_propagation(); this.connect(m, cx); })
+              .child(conn?.busy ? "Connecting…" : "Connect"))))
           .when(rebuilt, el => el.child(h_flex().flex_none().gap(3).items_center()
             .child(div().max_w(140).truncate().child(repair?.error || "rebuilt ·"))
             .child(div().id(`machine-connect-${m}`).text_color(repair?.error ? t.blocked : t.muted)
@@ -337,10 +462,15 @@ export default class Spaces extends View {
               .tooltip(repair?.error || "This machine was rebuilt or replaced. Click to connect to the new one.")
               .on_click((_e, cx) => { cx.stop_propagation(); this.reconnect(machine, cx); })
               .child(repair?.busy ? "Connecting…" : "Connect"))))
-          .when(connected, el => el.child(div().id(`machine-add-${m ?? "local"}`).flex_none().px(4).rounded(4).hover(s => s.bg(t.hover).text_color(t.foreground))
+          .when(connected && !away, el => el.child(div().id(`machine-add-${m ?? "local"}`).flex_none().px(4).rounded(4).hover(s => s.bg(t.hover).text_color(t.foreground))
             .on_click((_e, cx) => { cx.stop_propagation(); run("space.new", { machine: m ?? "" }); }).child("+")))
+          .when(Boolean(machine) && !away, el => el.child(div().id(`machine-off-${m}`).flex_none().px(3).rounded(4).text_color(t.dim)
+            .hover(s => s.bg(t.hover).text_color(t.foreground))
+            .tooltip(`Disconnect ${m} (its agents keep running there)`)
+            .on_click((_e, cx) => { cx.stop_propagation(); this.disconnect(m, cx); })
+            .child(power(12))))
           .child(div().size(6).rounded(3).flex_none().bg(connected ? t.ansi2 : t.dim))
-          .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11).flex_none()));
+          .when(!away, el => el.child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11).flex_none())));
       const empty = h_flex().id(`machine-new-${m ?? "local"}`).h(28).flex_none().px(collapsed ? 0 : 8).gap(7).items_center().rounded(7)
         .text_size(12).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
         .on_click(() => run("space.new", { machine: m ?? "" }))
@@ -348,8 +478,10 @@ export default class Spaces extends View {
           .child(h_flex().size(18).rounded(5).border_1().border_color(t.dim).items_center().justify_center()
             .child(svg("mods/workspace-chrome/plus.svg").size(10))))
         .when(!collapsed, el => el.child(svg("mods/workspace-chrome/plus.svg").size(12)).child("New space there"));
-      if (!collapsed && rebuilt) return [head];
       const cell = collapsed ? railCell : (el) => el;
+      // A disconnected machine keeps its name row only; no spaces or New row.
+      if (away) return [cell(head)];
+      if (!collapsed && rebuilt) return [head];
       const guidance = !collapsed && login ? [v_flex().px(8).pb(6).gap(3).flex_none()
         .child(div().text_size(11).text_color(t.blocked).child("needs a login: run"))
         .child(h_flex().gap(5).items_center()

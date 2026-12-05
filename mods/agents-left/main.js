@@ -17,6 +17,10 @@ function find(node, id) {
 // The sidebar's rail goes by its width, not a flag: dragging its edge narrows it too.
 const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
 
+// Machines the person disconnected: their agents wait until Connect adds them back.
+const offMachines = () => new Set(Object.keys(shared("machines.disconnected") ?? {}));
+const machineOf = (address) => (address?.includes("/") ? address.split("/")[0] : null);
+
 // To the rail, or back to the width it had. On macOS the traffic lights can
 // reach past it; the tab bar reserves their room.
 function toggleSidebar() {
@@ -361,8 +365,13 @@ export default class Agents extends View {
     const collapsed = narrow();
     const sort = sortOf();
     let list = agents();
+    let all = terminals();
+    const off = offMachines();
+    if (off.size) {
+      list = list.filter((a) => !off.has(machineOf(a.address)));
+      all = all.filter((t) => !off.has(machineOf(t.address)));
+    }
     this.listed = new Map(list.map((a) => [a.address, a.status]));
-    const all = terminals();
     this.migratePins(all);
     const shown = focused()?.agent;
     const now = Date.now();
