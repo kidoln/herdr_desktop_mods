@@ -22,7 +22,7 @@
 // same tab), and follows the panel's machine for a remote space.
 
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, Scrollbar, v_virtual_list, Editor, EditorState, VirtualListScrollHandle } from "gpui-base";
+import { v_flex, h_flex, Scrollbar, v_virtual_list, Textarea, TextareaState, VirtualListScrollHandle } from "gpui-base";
 import { shared, exec, readTextFile, writeTextFile, theme, settings } from "herdr";
 
 // The same read flags the git panel uses: no index refresh, no lock, no fsmonitor
@@ -38,12 +38,19 @@ const TINY = 160;        // below this, the header's buttons are icons only, so 
 const MONO = () => settings().font_family ?? "JetBrains Mono";
 const countLines = (text) => (text ? text.split("\n").length - Number(text.endsWith("\n")) : 0);
 
-// The editor's language: the extension, or the same aliases the Files panel uses.
-const LANG = { ts: "js", tsx: "js", mts: "js", cts: "js", jsx: "js", mjs: "js", toml: "yaml", jsonc: "json", svelte: "html", vue: "html" };
-const language = (path) => { const ext = path.includes(".") ? path.split(".").pop().toLowerCase() : "txt"; return LANG[ext] ?? ext; };
 const MAX_EDIT = 1048576; // readTextFile's cap: a longer file cannot round-trip a save
-const EDIT_FONT = 11;     // the editor's font size (design px)
-const EDIT_LINE = 17.5;   // one editor line's height at EDIT_FONT (design px); the caret band's height too
+const EDIT_FONT = 11;     // the field's font size (design px)
+// One row at EDIT_FONT is 18px (measured: glyph rows start 18px apart), not 17.5.
+// The band, the gutter numbers and the scroll all step by this value, so a 0.5px
+// error would add up line by line until the highlight sat half a row off.
+const EDIT_LINE = 18;     // one row's height at EDIT_FONT (design px)
+const SLACK_ROWS = 4;     // empty rows kept under the text, so the field never scrolls itself
+// GPUI rounds each row to a whole window pixel. At zoom 1, 18 design px is
+// already whole; at other zooms 18*zoom is fractional and gets rounded, so rows
+// stepped by the raw design value would drift from the text a little per line
+// (half a row by the time you reach line 40). Step by the rounded window pitch,
+// expressed back in design px, to match the text.
+const linePx = () => Math.round(EDIT_LINE * settings().zoom) / settings().zoom;
 const icon = (name) => svg(`mods/git-diff/${name}.svg`).flex_none();
 
 // Real red / green row tints: saturated bases at a readable alpha. The theme's ANSI
@@ -165,21 +172,24 @@ export default class GitDiff extends View {
     this.paneW = 0;   // the pane's width in design px (zoom-independent)
     this.loading = false; this.error = null;
     this.loadToken = 0;                 // guards a stale fetch after a save reloads it
-    this.code = null;                   // the EditorState while editing
+    this.field = null;                  // the TextareaState while editing
     this.editFile = null;               // {root, path} the editor holds
     this.saved = null;                  // the text the editor read / last saved
     this.dirty = false;
     this.saving = false;
     this.discard = false;               // leaving with unsaved changes asks once
     this.editError = null;              // read/save problem, shown above the editor
-    this.edH = 0;                       // the editor's height, in design px, once laid out
-    this.editTopPx = 0;                 // the editor's scroll from the file's top, in design px
-    this.editCaret = null;              // the editor caret's line
+    this.viewH = 0;                     // the editor's height, in design px, once laid out
+    this.off = 0;                       // its scroll from the file's top, in design px: this view's own
+    this.editCaret = null;              // the caret's line: the band's row
     this.editLine = 1;                  // the line it opens on: the diff's cursor or top row
     this.editText = null;               // the text its caret offsets count in
     this.editLines = null;              // that text, split
     this.editCount = 0;                 // how many lines it has
-    this.caretTask = null;              // follows the caret while editing
+    this.fieldRows = 0;                 // the field's lines, the trailing empty one included
+    this.placed = false;                // the open line has been put in the middle
+    this.grown = 0;                     // the line count the field is grown to
+    this.followTok = 0;                 // the caret-follow loop for this editor
     this.scroll = VirtualListScrollHandle.new(); // the diff's position, so it can be gone back to
     this.viewTop = null;                // the first row on screen's line in the working-tree file
     this.cursorLine = null;             // the diff row clicked last: a line, not a row, so it survives the one-column fold
@@ -231,18 +241,51 @@ export default class GitDiff extends View {
   editable(target) { return Boolean(target?.path) && !target.on && !target.binary; }
 
   leave() {
-    this.caretTask?.cancel(); this.caretTask = null;
-    this.code?.release();
-    this.code = null; this.editFile = null; this.saved = null;
+    this.followTok++;                    // its tick loop stops here
+    const field = this.field;
+    this.field = null;
+    try { field?.release(); } catch {}
+    this.editFile = null; this.saved = null;
     this.dirty = false; this.discard = false; this.editError = null;
     this.editCaret = null;
-    this.editText = null; this.editLines = null; this.editCount = 0;
-    this.edH = 0; this.editTopPx = 0;
+    this.editText = null; this.editLines = null; this.editCount = 0; this.fieldRows = 0;
+    this.off = 0; this.viewH = 0; this.placed = false;
+  }
+
+  // The field the text is edited in, with the handler that keeps this view's copy
+  // in step. A text field, not the code editor: the editor scrolls itself and
+  // reports no scroll position at all, so a band drawn beside it could only guess
+  // where the text had gone — one wheel flick and the two parted. This field is
+  // grown to the whole file and moved by this view's own offset instead, so the
+  // band is drawn on the caret's row and nothing can separate the two.
+  makeField(text, rows) {
+    const field = TextareaState.new({ value: text });
+    field.set_soft_wrap(false);          // one row a line: the band's rows are the text's rows
+    // Taller than the text, so the field never scrolls itself: a field that does
+    // would move the text inside its own box while the band stayed put.
+    field.set_auto_grow(rows + SLACK_ROWS, rows + SLACK_ROWS);
+    this.grown = rows + SLACK_ROWS;
+    field.on("change", (_e, ccx) => {
+      const value = field.value();
+      this.editText = value;
+      this.editLines = value.split("\n");
+      this.editCount = Math.max(1, this.editLines.length - Number(value.endsWith("\n")));
+      this.fieldRows = this.editLines.length;
+      this.dirty = value !== this.saved;
+      this.discard = false;
+      if (this.fieldRows + SLACK_ROWS > this.grown) {   // a line added: keep the field at least as tall as the text
+        this.grown = this.fieldRows + SLACK_ROWS;
+        try { field.set_auto_grow(this.grown, this.grown); } catch {}
+      }
+      this.follow(ccx);
+      ccx.notify();
+    });
+    return field;
   }
 
   startEdit(cx) {
     const target = this.target;
-    if (!this.editable(target) || this.code) return;
+    if (!this.editable(target) || this.field) return;
     const file = { root: target.root, path: target.path };
     // Where it opens: the row clicked in the diff, else the first one on screen —
     // read now, before the click could change either or a render could pass.
@@ -255,24 +298,16 @@ export default class GitDiff extends View {
       if (text === null) { this.editError = "This file is not on disk (deleted, or unreadable)"; cx.notify(); return; }
       if (text.includes("\0")) { this.editError = "Binary file \u00b7 cannot edit"; cx.notify(); return; }
       if (text.length >= MAX_EDIT) { this.editError = "File is too large to edit here"; cx.notify(); return; }
-        this.edH = 0; this.editTopPx = 0; this.editCaret = null;
+      this.viewH = 0; this.off = 0; this.editCaret = null; this.placed = false;
       this.editText = text;
       this.editLines = text.split("\n");
       this.editCount = Math.max(1, this.editLines.length - Number(text.endsWith("\n")));
+      this.fieldRows = this.editLines.length;
       this.editLine = Math.max(1, Math.min(this.editCount, openLine));
-      const t = theme();
-      this.code = EditorState.new({ language: language(file.path), value: text, font_family: settings().font_family, font_size: EDIT_FONT,
-        syntax: { keyword: t.ansi5, string: t.ansi2, comment: t.dim, function: t.ansi4, type: t.ansi3, number: t.ansi1, constant: t.ansi6 } });
+      this.field = this.makeField(text, this.fieldRows);
       this.saved = text;
       this.dirty = false;
-      // Its own cx: this fires long after the click that made the editor.
-      this.code.on("change", (_e, ccx) => {
-        const value = this.code.value();
-        this.dirty = value !== this.saved;
-        this.discard = false;
-        this.editText = value;
-        ccx.notify();
-      });
+      this.startFollow(cx);
       cx.notify();
     });
   }
@@ -285,55 +320,72 @@ export default class GitDiff extends View {
     return line;
   }
 
-  put(line) {
-    const code = this.code, lines = this.editLines;
-    if (!code || !lines) return;
+  // The offset a line starts at, in the same units the field's selection counts.
+  offsetOfLine(line) {
+    const lines = this.editLines;
+    if (!lines) return 0;
     const n = Math.max(1, Math.min(this.editCount, Math.round(line) || 1));
     let offset = 0;
     for (let i = 0; i < n - 1; i++) offset += lines[i].length + 1;
-    code.set_selected_range({ start: offset, end: offset });
+    return offset;
   }
 
-  // Opens on the diff's line, in the middle of the pane, and keeps the band there
-  // as the caret moves. The editor only scrolls a caret that is out of sight, and
-  // only as far as it must: a line below the view lands on the bottom edge, one
-  // above on the top. So the line whose row ends at the bottom edge of the wanted
-  // scroll goes first; the wanted line is in view by then, so the caret lands on
-  // it without moving the view again.
-  placeEdit(cx) {
-    const code = this.code;
-    if (!code || !this.editText || !(this.edH > 0)) return; // no size yet: the layout reports again
-    this.caretTask?.cancel();
-    const L = EDIT_LINE, H = this.edH, count = this.editCount;
-    const maxTop = Math.max(0, count * L - H);
-    const want = Math.max(0, Math.min(maxTop, (this.editLine - 1) * L - (H - L) / 2));
-    const bottom = Math.max(1, Math.min(count, Math.round((want + H) / L)));
-    // The scroll this lands on, kept here: the band's offset follows it.
-    let top = Math.max(0, Math.min(maxTop, bottom * L - H));
-    let caret = this.editLine;
-    this.editTopPx = top;
-    this.editCaret = caret;
-    this.put(bottom);
-    cx.timer.after(80, (cx) => { if (this.code !== code) return; this.put(this.editLine); code.focus(); cx.notify(); });
-    // The band is drawn beside the editor, not by it: the caret's line is read from
-    // its selection and its scroll is mirrored here, the same rule the editor uses.
-    this.caretTask = cx.timer.every(160, (cx) => {
-      const ed = this.code;
-      if (ed !== code || !this.editText) return;
-      let line;
-      try { line = this.lineAt(ed.selected_range().start); } catch { this.caretTask?.cancel(); this.caretTask = null; return; }
-      let t = top;
-      if ((line - 1) * L < t) t = (line - 1) * L;
-      else if (line * L > t + H) t = line * L - H;
-      t = Math.max(0, Math.min(maxTop, t));
-      if (t !== top || line !== caret) {
-        top = t; caret = line;
-        this.editTopPx = t;
-        this.editCaret = line;
-        cx.notify();
+  // How far the text can be scrolled: its height, less the part on screen.
+  maxOff() {
+    return Math.max(0, this.fieldRows * linePx() - this.viewH);
+  }
+
+  // Opens with the line the diff was looking at in the middle of the pane, and
+  // the caret on it. One offset, set here: the band is drawn at the caret's row
+  // inside the same moved block, so there is nothing to keep in step afterwards.
+  openEdit(cx) {
+    const L = linePx();
+    const line = Math.max(1, Math.min(this.editCount, this.editLine));
+    this.editCaret = line;
+    this.off = Math.max(0, Math.min(this.maxOff(), (line - 1) * L - (this.viewH - L) / 2));
+    const field = this.field;
+    if (field) {
+      const offset = this.offsetOfLine(line);
+      try { field.set_selected_range({ start: offset, end: offset }); } catch {}
+      try { field.focus(); } catch {}
+    }
+    cx.notify();
+  }
+
+  // Keeps the caret on screen. The field scrolls itself nowhere, so the view
+  // follows the caret here, by the same "only as far as it must" rule a small
+  // text field uses: below the view it comes up to the bottom edge, above it
+  // down to the top.
+  follow(cx) {
+    const field = this.field;
+    if (!field || !(this.viewH > 0)) return;
+    let start = 0;
+    try { start = field.selected_range().start; } catch { return; }
+    const L = linePx();
+    const line = Math.max(1, Math.min(this.editCount, this.lineAt(start)));
+    let off = this.off;
+    if ((line - 1) * L < off) off = (line - 1) * L;
+    else if (line * L > off + this.viewH) off = line * L - this.viewH;
+    off = Math.max(0, Math.min(this.maxOff(), off));
+    if (off !== this.off || line !== this.editCaret) {
+      this.off = off;
+      this.editCaret = line;
+      cx.notify();
+    }
+  }
+
+  // A press in the text moves the caret with no change event, so the caret's line
+  // is read on a short tick as well. One loop per editor: leaving bumps the token
+  // and the loop ends at its next tick.
+  startFollow(cx) {
+    const tok = ++this.followTok;
+    cx.spawn(async (cx) => {
+      for (;;) {
+        await cx.sleep(90);
+        if (this.followTok !== tok || !this.field) return;
+        this.follow(cx);
       }
     });
-    cx.notify();
   }
 
   // The diff's own cursor: the row clicked last, remembered as a line so it holds
@@ -346,8 +398,8 @@ export default class GitDiff extends View {
   }
 
   save(cx) {
-    if (!this.code || !this.editFile || this.saving) return;
-    const file = this.editFile, text = this.code.value(), expected = this.saved;
+    if (!this.field || !this.editFile || this.saving) return;
+    const file = this.editFile, text = this.field.value(), expected = this.saved;
     if (text === expected) { this.dirty = false; cx.notify(); return; }
     this.saving = true; this.editError = null;
     cx.spawn(async (cx) => {
@@ -367,7 +419,7 @@ export default class GitDiff extends View {
   }
 
   back(cx) {
-    if (!this.code) return;
+    if (!this.field) return;
     // Leaving with unsaved changes takes a second press, so a stray click
     // cannot drop them.
     if (this.dirty && !this.discard) { this.discard = true; cx.notify(); return; }
@@ -475,25 +527,47 @@ export default class GitDiff extends View {
   }
 
   editorBody(t) {
-    if (!this.code) return v_flex().flex_1().min_h(0).p(12).text_color(t.dim).child(this.editError ?? "Loading\u2026");
-    const mark = this.editCaret != null && this.edH > 0;
-    const y = mark ? (this.editCaret - 1) * EDIT_LINE - this.editTopPx : 0;
+    if (!this.field) return v_flex().flex_1().min_h(0).p(12).text_color(t.dim).child(this.editError ?? "Loading\u2026");
+    const L = linePx();
+    const mark = this.editCaret != null;
+    // Only the rows on screen get a number: the file may be thousands of lines.
+    const firstRow = Math.max(1, Math.floor(this.off / L) + 1);
+    const lastRow = Math.min(this.editCount, Math.ceil((this.off + this.viewH) / L) + 1);
+    const numbers = [];
+    for (let i = firstRow; i <= lastRow; i++) {
+      numbers.push(div().absolute().left(4).w(GUT - 14).top((i - 1) * L).text_right().text_color(t.dim).child(String(i)));
+    }
     return v_flex().flex_1().min_h(0)
       .when(Boolean(this.editError), (e) => e.child(div().flex_none().px(10).py(4).bg(t.ansi1 + "22").text_color(t.ansi1).text_size(11).child(this.editError)))
-      .child(v_flex().id("git-diff-editor").flex_1().min_h(0).relative().overflow_hidden().bg(t.background)
-        // Its height is what places the editor: the layout reports it once the
-        // pane has a size.
+      .child(div().id("git-diff-editor").flex_1().min_h(0).relative().overflow_hidden().bg(t.background)
+        // Its height is what places the text: the layout reports it once the pane
+        // has a size, and a zoom or a resize only changes how much is on screen.
         .on_size_change((size, cx) => {
           const h = size.height / settings().zoom;
-          if (!(h > 0) || Math.abs(h - this.edH) < 0.5) return;
-          this.edH = h;
-          if (this.editCaret != null) this.editLine = this.editCaret;   // a resize keeps the line it is on
-          if (this.editText) this.placeEdit(cx);
+          if (!(h > 0)) return;
+          this.viewH = h;
+          if (!this.placed) { this.placed = true; this.openEdit(cx); return; }
+          const off = Math.max(0, Math.min(this.maxOff(), this.off));
+          if (Math.abs(off - this.off) > 0.5) { this.off = off; cx.notify(); }
         })
-        // The caret's line, behind the text: the editor paints no background of
-        // its own here, so the band shows through and the text stays crisp.
-        .when(mark, (e) => e.child(div().absolute().left(0).right(0).top(y).h(EDIT_LINE).bg(t.accent + "2e")))
-        .child(Editor.new(this.code).flex_1().min_h(0).bg("#00000000")));
+        // The wheel is this view's own: the field inside never scrolls itself.
+        .on_scroll_wheel((e, cx) => {
+          const L = linePx();
+          const lines = e.delta_lines?.y;
+          const px = Number.isFinite(lines) && lines !== 0 ? lines * L : (e.delta?.y ?? 0) / settings().zoom;
+          const off = Math.max(0, Math.min(this.maxOff(), this.off - px));
+          if (off === this.off) return;
+          this.off = off;
+          cx.notify();
+        })
+        // The band and the text are one block under one offset: nothing to mirror,
+        // so no scroll, zoom or resize can put the band on the wrong row.
+        .child(div().absolute().left(0).right(0).top(-this.off)
+          .child(div().relative().w_full()
+            .when(mark, (e) => e.child(div().absolute().left(0).right(0).top((this.editCaret - 1) * L).h(L).bg(t.accent + "2e")))
+            .children(numbers)
+            .child(Textarea.new(this.field).w_full().pl(GUT).font_family(MONO()).text_size(EDIT_FONT)
+              .text_color(t.foreground).bg("#00000000")))));
   }
 
   render(cx) {
@@ -515,7 +589,7 @@ export default class GitDiff extends View {
   }
 
   async close() {
-    this.caretTask?.cancel();
-    try { this.code?.release(); } catch {}
+    this.followTok++;
+    try { this.field?.release(); } catch {}
   }
 }
