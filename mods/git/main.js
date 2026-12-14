@@ -53,7 +53,8 @@
 // green (new file) / red (deleted file) column when there is no other side to pair.
 // One diff tab serves the space: another click updates it in place and shows it
 // again. Clicking the file that tab is already showing closes the tab again, so the
-// same click toggles the comparison off.
+// same click toggles the comparison off — and lands back on the tab the click came
+// from, not on whichever tab happens to sit beside the diff.
 // Clicking a commit does not push a detail panel under the list either: its message
 // and changed-file list open as an anchored surface right under that row, floating
 // over the commits below it. The surface is the panel's own width -- it reads as a
@@ -364,6 +365,8 @@ export default class Git extends View {
     }
     this.files = []; this.staged = []; this.unstaged = []; this.commits = [];
     this.seq = 0;
+    // The tab the last diff click came from (see shownTab); null until one does.
+    this.diffFrom = null;
     this.collapsed = { staged: false, changes: false };
     // The Commits pane's three states: "expanded" (its remembered height),
     // "compact" (the three newest commits), "collapsed" (header only).
@@ -729,11 +732,23 @@ export default class Git extends View {
     return this.diffPane() ? target : null;
   }
 
+  // The tab this space shows: where a click in the panel came from, so closing the
+  // diff tab can go back there instead of to the tab that happens to sit beside it.
+  shownTab() {
+    const space = spaces().find((s) => s.active);
+    const tab = space?.tabs.find((t) => t.active);
+    return space && tab ? { space: space.id, tab: tab.id } : null;
+  }
+
   // Hand the comparison to the git-diff tab: publish it, open the tab when none
   // is up yet, and update (and show) the one that is. A later click updates the
   // same tab; the tab takes the file's name, so it reads as what it compares.
   openDiff(target, cx) {
     const existing = this.diffPane();
+    // A click from another tab is where a later close should land; one on the diff
+    // tab itself (a second file) keeps the tab it was opened from.
+    const from = this.shownTab();
+    if (from && from.tab !== existing?.tab) this.diffFrom = from;
     this.seq += 1;
     setShared("git.diff", {
       seq: this.seq,
@@ -765,7 +780,16 @@ export default class Git extends View {
       && (target.mode !== "commit" || shown.commit === target.commit);
     if (!same) return false;
     const pane = this.diffPane();
-    if (pane) run("tab.close", { id: pane.tab });
+    if (pane) {
+      // Closing a tab takes the one beside it by default. When the diff tab is the
+      // one on screen, go back to the tab the panel's click came from first (a
+      // background close leaves the shown tab alone).
+      const onScreen = this.shownTab(), from = this.diffFrom;
+      const back = onScreen && from && from.space === onScreen.space && from.tab !== pane.tab
+        && spaces().some((s) => s.id === from.space && s.tabs.some((t) => t.id === from.tab));
+      if (onScreen?.tab === pane.tab && back) run("tab.select", { id: from.tab });
+      run("tab.close", { id: pane.tab });
+    }
     cx.notify();
     return true;
   }

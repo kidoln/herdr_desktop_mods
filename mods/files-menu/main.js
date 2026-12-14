@@ -2,7 +2,8 @@
 // the file-view tab in the main area (shared("files.view")), like the git panel
 // hands a diff to git-diff -- it opens there as an editor; one view tab serves the
 // space (another click updates it in place), the same click on the shown file
-// closes the tab again, and a click on a folder opens or closes it.
+// closes the tab again and lands back on the tab the click came from, and a click
+// on a folder opens or closes it.
 // Rows are selectable: Cmd/Ctrl+click toggles one, Shift+click takes the range
 // from the last click, and the right-click menu acts on the whole selection.
 // The file's menu opens it (the system's default application, or the file-view
@@ -264,12 +265,27 @@ function viewTab() {
   return panes().find(p => p.mod === "file-view" && tabs.has(p.tab))?.tab ?? null;
 }
 
+// The tab this space shows: where a click in the panel came from, so closing the
+// file-view tab can go back there instead of to the tab beside it. Kept in module
+// scope because the context menu is another copy of this mod (see lastTerm).
+let viewFrom = null; // { space, tab }
+
+function shownTab() {
+  const space = spaces().find(s => s.active);
+  const tab = space?.tabs.find(t => t.active);
+  return space && tab ? { space: space.id, tab: tab.id } : null;
+}
+
 // Hands a file to the file-view tab, opening the tab when none is up yet and
 // updating (and showing) the one that is. The panel's click and the menu's
 // "Open in tab" share it. The sequence keeps growing so the tab reloads only
 // when the target changes; the tab takes the file's name.
 function showInPane(root, on, rel) {
   const up = viewTab();
+  // A click from another tab is where a later close should land; one on the view
+  // tab itself (a second file) keeps the tab it was opened from.
+  const from = shownTab();
+  if (from && from.tab !== up) viewFrom = from;
   setShared("files.view", { seq: (Number(shared("files.view")?.seq) || 0) + 1, root, on, path: rel });
   const name = baseOf(rel);
   if (up) {
@@ -494,7 +510,16 @@ export default class Files extends View {
     const shown = this.shownTarget();
     if (shown && shown.path === path && shown.root === this.root) {
       const tab = viewTab();
-      if (tab) run("tab.close", { id: tab });
+      if (tab) {
+        // Closing a tab takes the one beside it by default. When the view tab is
+        // the one on screen, go back to the tab the click came from first (a
+        // background close leaves the shown tab alone).
+        const onScreen = shownTab(), from = viewFrom;
+        const back = onScreen && from && from.space === onScreen.space && from.tab !== tab
+          && spaces().some(s => s.id === from.space && s.tabs.some(t => t.id === from.tab));
+        if (onScreen?.tab === tab && back) run("tab.select", { id: from.tab });
+        run("tab.close", { id: tab });
+      }
       cx.notify();
       return;
     }
