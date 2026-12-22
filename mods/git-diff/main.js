@@ -18,12 +18,18 @@
 // working-tree copy (the only one a save can write), while the diff behind keeps
 // showing the commit's version. Leaving with unsaved changes asks once.
 //
+// Beside Edit, the header also carries Open in Editor: it hands the file to the
+// third-party `file-editor` mod, split in on the right (or the one already in this
+// tab), at the same line — wherever the file is, this machine or the diff's remote
+// one, and commits included. Edit is left as it was, so the pane's own editor
+// does not depend on that mod being installed.
+//
 // It never writes to the repository, follows the panel (another click updates the
 // same tab), and follows the panel's machine for a remote space.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, v_virtual_list, Textarea, TextareaState, VirtualListScrollHandle } from "gpui-base";
-import { shared, exec, readTextFile, writeTextFile, theme, settings } from "herdr";
+import { shared, setShared, panes, focused, notify, run, exec, readTextFile, writeTextFile, theme, settings, appHome } from "herdr";
 
 // The same read flags the git panel uses: no index refresh, no lock, no fsmonitor
 // cookie, so watching the repository does not see our own reads.
@@ -39,6 +45,8 @@ const MONO = () => settings().font_family ?? "JetBrains Mono";
 const countLines = (text) => (text ? text.split("\n").length - Number(text.endsWith("\n")) : 0);
 
 const MAX_EDIT = 1048576; // readTextFile's cap: a longer file cannot round-trip a save
+// The tab's editor, the third-party mod the Files panel opens files in as well.
+const EDITOR = "file-editor";
 const EDIT_FONT = 11;     // the field's font size (design px)
 // One row at EDIT_FONT is 18px (measured: glyph rows start 18px apart), not 17.5.
 // The band, the gutter numbers and the scroll all step by this value, so a 0.5px
@@ -172,6 +180,7 @@ export default class GitDiff extends View {
     this.paneW = 0;   // the pane's width in design px (zoom-independent)
     this.loading = false; this.error = null;
     this.loadToken = 0;                 // guards a stale fetch after a save reloads it
+    this.editorMod = undefined;         // whether mods/file-editor is there: asked on the first Open
     this.field = null;                  // the TextareaState while editing
     this.editFile = null;               // {root, path} the editor holds
     this.saved = null;                  // the text the editor read / last saved
@@ -239,6 +248,56 @@ export default class GitDiff extends View {
   // Editable: this machine (writes are local) and text. A commit's diff is no
   // exception: the editor holds the working-tree file, the copy a save writes.
   editable(target) { return Boolean(target?.path) && !target.on && !target.binary; }
+
+  // ---- the tab's editor (the third-party `file-editor` mod) ----
+
+  // Whether the file can be handed to it: a deleted one has no copy left to open.
+  // Nothing here is limited to this machine or to text: that editor reads and saves
+  // a file on its own machine over its own link, and shows an image or a PDF as a
+  // page, so both the binary and the remote refusals above do not apply.
+  canOpen(target) { return Boolean(target?.path) && this.kind !== "deleted"; }
+
+  // Open in Editor: the file, at the line the diff was looking at, in the tab's
+  // `file-editor` pane -- split in beside this one when the tab has none yet. The
+  // editor takes it from shared state, as the Files panel asks it.
+  openEditor(cx) {
+    if (!this.canOpen(this.target)) return;
+    const here = panes().filter((p) => p.tab === focused()?.tab);
+    if (here.some((p) => p.mod === EDITOR)) return this.openInEditor(cx);
+    if (this.editorMod === true) return this.openInEditor(cx);
+    if (this.editorMod === false) return this.noEditor();
+    // Asked once, and only when no editor pane in the tab proves the mod is there:
+    // a split into a mod nobody installed is refused, and saying why is better.
+    cx.spawn(async (cx) => {
+      let there = true;
+      try { there = (await exec("test", ["-f", `${appHome()}/mods/${EDITOR}/main.js`], { timeout: 5000 })).code === 0; } catch {}
+      this.editorMod = there;
+      if (there) this.openInEditor(cx); else this.noEditor();
+      cx.notify();
+    });
+  }
+
+  noEditor() {
+    notify({ title: `The ${EDITOR} mod is not installed`, level: "warning", timeout: 6000,
+      body: `Copy mods/${EDITOR} from herdr-powertools into your config folder` });
+  }
+
+  openInEditor(cx) {
+    const target = this.target, f = focused(), tab = f?.tab;
+    if (!this.canOpen(target) || !tab) return;
+    const here = panes().filter((p) => p.tab === tab);
+    const inline = here.find((p) => p.mod === EDITOR);
+    const me = here.find((p) => p.pane === f.pane) ?? here.find((p) => p.mod === "git-diff") ?? here[0];
+    // The row clicked last, else the first one on screen: the same line Edit opens on.
+    const line = Math.round(this.cursorLine ?? this.viewTop ?? 1) || 1;
+    setShared(`${EDITOR}.open`, {
+      tab, path: `${target.root}/${target.path}`, on: target.on ?? null, at: Date.now(),
+      select: { line, start: 0, end: 0 },
+    });
+    if (inline) run("pane.focus", { pane: inline.pane });
+    else if (me) run("pane.split", { pane: me.pane, direction: "right", mod: EDITOR, props: { tab } });
+    cx.notify();
+  }
 
   leave() {
     this.followTok++;                    // its tick loop stops here
@@ -480,7 +539,10 @@ export default class GitDiff extends View {
       .when(Boolean(target?.path) && !narrow, (e) => e.child(div().flex_none().px(6).py(1).rounded(4).bg(t.raised).text_size(10).text_color(t.dim).child(this.mode(target))))
       .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(target?.path ? t.foreground : t.dim).child(target?.path ?? "Diff"))
       .when(this.editable(target), (e) => e.child(this.button("git-diff-edit", tiny ? "" : "Edit", "pencil",
-        (_e, cx) => { cx.stop_propagation(); this.startEdit(cx); }, t, false)));
+        (_e, cx) => { cx.stop_propagation(); this.startEdit(cx); }, t, false)))
+      // Beside Edit: the same file, at the same line, in the tab's own editor.
+      .when(this.canOpen(target), (e) => e.child(this.button("git-diff-open", tiny ? "" : "Open", "editor",
+        (_e, cx) => { cx.stop_propagation(); this.openEditor(cx); }, t, false)));
   }
 
   cell(side, t) {

@@ -110,7 +110,10 @@ The Git panel (mod `git`), top to bottom:
 The diff pane (mod `git-diff`), as in the preview:
 
 - 26 px header: a mode chip (`Working Tree` / `Staged` / `Commit abc1234`),
-  the file path, and an `Edit` button for local text files.
+  the file path, an `Edit` button for local text files, and `Open`, which hands
+  the same file at the same line to the tab's third-party `file-editor` pane
+  (split in to the right when the tab has none) — `Open` has no local-only or
+  text-only limit, and says so once if that mod is not installed.
 - Body: side by side when the pane is ≥ 420 design px wide — old left, new
   right, a 19 px row with a 46 px right-aligned line-number gutter, removed
   lines tinted red and added lines green (`#f85149`/`#3fb950` at ~24% alpha
@@ -143,6 +146,14 @@ Click flows (the two "hand this to a pane" gestures):
 
 Editing and saving:
 
+- `Open in Editor` (mod `git-diff`): `setShared("file-editor.open",
+  {tab: focused()?.tab, path: root + "/" + path, on, at, select: {line,
+  start: 0, end: 0}})`, then `pane.focus` on the tab's `file-editor` pane or
+  `pane.split {direction: "right", mod: "file-editor", props: {tab}}` beside
+  the diff; the line is the diff's cursor, else the first row on screen. It
+  asks `exec("test", ["-f", appHome() + "/mods/file-editor/main.js"])` once
+  when the tab has no such pane, to name the missing mod instead of failing
+  silently.
 - `git-diff`'s `Edit` button turns the pane into the same editor for the
   file on disk (a commit's diff included — the editor holds the working-tree
   copy while the diff keeps showing the commit). It opens where the diff was
@@ -453,7 +464,8 @@ sets no fonts either.
 4. Editing: `Edit` in the diff turns it into an editor, opening on the
    diff's row in the middle of the pane with a band on the caret's line that
    follows the caret; a save with the file changed underneath is refused with
-   an explanation; a click in the Files panel opens the file in the
+   an explanation; `Open` beside it splits the third-party editor in at the same
+   line; a click in the Files panel opens the file in the
    third-party `file-editor` pane beside the terminal, where a rename from the
    Files menu repoints the open file and a delete leaves it saying it is gone.
 5. Commit flow: `Commit` with nothing staged stages everything; `Pull &
