@@ -1,0 +1,23 @@
+--- a/mods/file-editor/main.js
++++ b/mods/file-editor/main.js
+@@ -63,6 +63,11 @@
+ };
+ // The diff pane (`git-diff`), which shows a file's history, and what it reads in shared state.
+ const DIFF = "git-diff", DIFF_OPEN = "git-diff.open";
++// The only change this repository makes to this mod (see UPSTREAM.md): the `git-diff`
++// here reads `git.diff` alone, never `git-diff.open`, so Open History in the tab menu
++// would split in a pane still showing the last comparison. Off until that pane reads
++// it; `history()` stays in place, so turning this back on is the whole fix.
++const HISTORY = false;
+ // The Search panel (`project-search`), and what it reads in shared state (its header).
+ const SEARCH = "project-search", ASK = "project-search.toggle-ask";
+ // A request older than this was left by a window that closed before it was taken.
+@@ -1603,7 +1608,7 @@
+     else if (src.markdown && src.state) items.push(["preview-aside", "Preview to the Side", true]);
+     const file = { tab: this.tab, path: src.path, name: src.name, on: src.on, moved: shared(MOVED)?.at ?? null };
+     items.push(["copy-path", "Copy Path", true], ["copy-relative-path", "Copy Relative Path", false]);
+-    if (this.diffThere && src.path) items.push(["history", "Open History", true]);
++    if (HISTORY && this.diffThere && src.path) items.push(["history", "Open History", true]);
+     openOverlay({ mod: MOD, kind: "popup", width: 208, height: items.length * 28 + 14,
+       props: { tabMenu: { editor: this.editor, tab: d.n, items, file } } });
+   }

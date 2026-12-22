@@ -20,3 +20,24 @@ License, Version 2.0:
     mods/status-branch  - adapted from Herdr's "workspace-status" mod
     mods/tabs-git       - adapted from Herdr's "tabs" mod
     mods/workspace-chrome-rail - adapted from Herdr's "workspace-chrome" mod
+
+Third-party mods carried along, so that this repository alone is enough to
+install the workspace. Both are Apache License, Version 2.0, from Herdr Power
+Tools (https://github.com/stefanoginella/herdr-powertools), commit
+9211d2929e2db74cf32f39b9d6ef33fb53886297, Copyright 2026 Stefano Ginella:
+
+    mods/file-editor    - packages/file-editor/mods/file-editor
+    mods/editor-links   - packages/file-editor/mods/editor-links
+
+Changes made to `mods/file-editor/main.js` (the only modification in either
+folder, and the only reason these are not verbatim upstream):
+
+    Open History in an editor tab's right-click menu is hidden (HISTORY = false),
+    because the git-diff mod here does not read the git-diff.open request it
+    publishes. The patch is mods/file-editor/local.patch.
+
+Two files in that package come from Herdr itself: mods/file-editor/shortcut.js
+is copied from Herdr's "sheet-side" menus.js (0.1.19). Provenance and how to
+update the copy are in mods/file-editor/UPSTREAM.md; the license text is in
+mods/file-editor/LICENSE.
+

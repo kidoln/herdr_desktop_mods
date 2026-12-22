@@ -138,8 +138,9 @@ Click flows (the two "hand this to a pane" gestures):
 - Files → editor: clicking a file in the Files panel publishes
   `file-editor.open` (`{tab, path (absolute), on, at}`) and splits a
   `file-editor` pane in beside the focused one the same way — that editor is
-  the third-party `file-editor` mod (`stefanoginella/herdr-powertools`), not
-  one of these; without it installed, a click publishes and nothing opens.
+  the third-party `file-editor` mod (`stefanoginella/herdr-powertools`),
+  carried in this repository (`mods/file-editor/UPSTREAM.md`), not one of
+  these; without it installed, a click publishes and nothing opens.
   A rename or a cut's paste repoints it through `file-editor.moved`; a
   delete needs no word, since the editor re-reads the file every five seconds
   and keeps the unsaved text.
@@ -266,7 +267,9 @@ ids:
 
 The mods this repository builds (all under `mods/`, all `"place": "none"` —
 only the layout puts them somewhere). The file editor is the third-party
-`file-editor` mod beside them, not one of these:
+`file-editor` mod beside them (vendored with `editor-links`; Apache-2.0, not
+built here, and one menu item — Open History — hidden, since this `git-diff`
+does not read the `git-diff.open` it publishes):
 
 | mod | origin | what it adds |
 |---|---|---|
@@ -466,7 +469,7 @@ sets no fonts either.
    follows the caret; a save with the file changed underneath is refused with
    an explanation; `Open` beside it splits the third-party editor in at the same
    line; a click in the Files panel opens the file in the
-   third-party `file-editor` pane beside the terminal, where a rename from the
+   `file-editor` pane beside the terminal, where a rename from the
    Files menu repoints the open file and a delete leaves it saying it is gone.
 5. Commit flow: `Commit` with nothing staged stages everything; `Pull &
    Push` works with an empty message (a real commit still needs one),

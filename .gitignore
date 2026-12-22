@@ -44,3 +44,10 @@ node_modules/
 !/mods/status-branch/
 !/mods/tabs-git/
 !/mods/workspace-chrome-rail/
+# 随仓库附带的第三方编辑器（上游 Apache-2.0，未改动；见 mods/file-editor/UPSTREAM.md）。
+# The vendored third-party editor (upstream Apache-2.0, unchanged; see its UPSTREAM.md).
+!/mods/file-editor/
+!/mods/editor-links/
+# Herdr 启动时给每个 mod 写的编辑器配置，不属于上游也不属于本项目。
+# Written by Herdr for every mod on start; neither upstream's nor this project's.
+/mods/*/jsconfig.json
