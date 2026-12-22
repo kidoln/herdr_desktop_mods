@@ -37,7 +37,6 @@ node_modules/
 # Mods: Herdr's own mods are restored on start; only this project's mods are tracked.
 /mods/*
 !/mods/agents-left/
-!/mods/file-view/
 !/mods/files-menu/
 !/mods/git/
 !/mods/git-diff/

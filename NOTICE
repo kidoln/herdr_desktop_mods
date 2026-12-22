@@ -10,7 +10,6 @@ Mods written for this project:
 
     mods/git
     mods/git-diff
-    mods/file-view
 
 Mods adapted from mods shipped with Herdr, licensed under the Apache
 License, Version 2.0:

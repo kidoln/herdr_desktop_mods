@@ -86,16 +86,19 @@ function location() {
   const space = spaces().find((s) => s.active), f = focused();
   const pane = f?.pane ? panes().find((p) => p.pane === f.pane) : null;
   const on = f?.pane === null ? (f.terminal?.includes("/") ? f.terminal.split("/")[0] : null) : space?.machine ?? null;
-  // A mod pane (the git panel itself, or the git-diff tab) has no folder of its
-  // own: keep following the tab's terminal, so showing a diff never changes repo.
+  // A mod pane (the git panel itself, the editor, or the git-diff tab) has no
+  // folder of its own: keep following the tab's terminal, so showing a diff never
+  // changes repo.
   if (pane && !pane.terminal) {
     const term = panes().find((p) => p.tab === pane.tab && p.terminal);
     if (term?.cwd) { lastTerm = { cwd: term.cwd, on, space: space?.id }; return { cwd: term.cwd, on }; }
-    // A mod tab holding no terminal (the git-diff or file-view tab this layout
-    // opens): the comparison, else the viewed file, names its repository;
-    // failing that, keep the last one a terminal named in this space.
+    // A mod tab holding no terminal (the git-diff tab this layout opens, or a tab
+    // left with only its editor): the comparison, else the file the editor shows,
+    // names its repository; failing that, keep the last one a terminal named in
+    // this space.
+    const shown = pane.mod === "file-editor" ? shared("file-editor.shown")?.[pane.tab] : null;
     const t = pane.mod === "git-diff" ? shared("git.diff")
-      : pane.mod === "file-view" ? shared("files.view") : null;
+      : typeof shown?.path === "string" ? { root: shown.path.slice(0, shown.path.lastIndexOf("/")) || "/", on: shown.on ?? null } : null;
     if (t?.root) return { cwd: t.root, on: t.on ?? on };
     if (lastTerm && lastTerm.space === space?.id) return { cwd: lastTerm.cwd, on };
   }

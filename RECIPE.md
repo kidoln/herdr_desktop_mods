@@ -132,19 +132,17 @@ Click flows (the two "hand this to a pane" gestures):
   (the row highlight is the "on" state); another click updates the same
   pane. With no terminal in the tab, the target still publishes but no pane
   opens.
-- Files → editor: clicking a file in the Files panel publishes `files.view`
-  and splits a `file-view` pane the same way. The pane opens for editing
-  right away; a rename/move repoints it, a delete clears it (unsaved edits
-  are never dropped: the pane waits).
+- Files → editor: clicking a file in the Files panel publishes
+  `file-editor.open` (`{tab, path (absolute), on, at}`) and splits a
+  `file-editor` pane in beside the focused one the same way — that editor is
+  the third-party `file-editor` mod (`stefanoginella/herdr-powertools`), not
+  one of these; without it installed, a click publishes and nothing opens.
+  A rename or a cut's paste repoints it through `file-editor.moved`; a
+  delete needs no word, since the editor re-reads the file every five seconds
+  and keeps the unsaved text.
 
 Editing and saving:
 
-- `file-view`: `Save` sits in its header; the write is refused while the file
-  changed on disk since it was read (writeTextFile's snapshot check), and a
-  refusal offers `Reload` (discards the draft). Files above 1 MiB or on
-  another machine open read-only (a 400 KB head is shown); read-only files
-  cannot be saved. A file picked while the editor is modified waits until
-  the save.
 - `git-diff`'s `Edit` button turns the pane into the same editor for the
   file on disk (a commit's diff included — the editor holds the working-tree
   copy while the diff keeps showing the commit). It opens where the diff was
@@ -163,9 +161,9 @@ Editing and saving:
   same for the whole folder. Writes never overwrite: a pasted copy takes
   " copy", a name a cut brings along takes " 2", " 3", …. The clipboard is
   shared state (`files.clipboard`), so every panel copy sees it; pasting
-  across machines is disabled. Rename/delete tell the `file-view` pane
-  (repoint or clear) and bump a shared refresh counter (`files.refresh`)
-  other copies watch.
+  across machines is disabled. Rename and a cut's paste tell the tab's editor
+  (`file-editor.moved`), which renames the files it has open; every write
+  bumps a shared refresh counter (`files.refresh`) other copies watch.
 
 Branch switching:
 
@@ -255,14 +253,14 @@ ids:
       { "id": "status", "size": {"px": 28}, "content": {"mod": "status-branch"} } ] } ] }
 ```
 
-The seven mods (all under `mods/`, all `"place": "none"` — only the layout
-puts them somewhere):
+The mods this repository builds (all under `mods/`, all `"place": "none"` —
+only the layout puts them somewhere). The file editor is the third-party
+`file-editor` mod beside them, not one of these:
 
 | mod | origin | what it adds |
 |---|---|---|
 | `git` | new | the Source Control panel |
 | `git-diff` | new | the diff/editor pane |
-| `file-view` | new | the file editor pane |
 | `files-menu` | fork of `files` | multi-select, context menu, rename/copy/paste/delete, git marks |
 | `status-branch` | fork of `workspace-status` | the branch button in the status bar |
 | `agents-left` | fork of `agents` | the status chip leading each agent row |
@@ -286,15 +284,15 @@ shipped folder does not survive) and then:
   (Cmd/Ctrl-click toggles, Shift-click a range; Cmd-click on macOS), a
   context menu (an overlay of this mod itself, popup 240) that acts on the
   whole selection, and the write operations. Paste naming: " copy", then
-  " 2", " 3" …; a cut takes its name along. Shared state: `files.view`
-  (below), `files.clipboard`, `files.refresh` (a counter other copies
-  watch). Directories list with POSIX `sh` or PowerShell (Windows; the same
+  " 2", " 3" …; a cut takes its name along. Shared state: `files.clipboard`,
+  `files.refresh` (a counter other copies watch), and `file-editor.shown` /
+  `file-editor.moved`, published for the tab's editor. Directories list with POSIX `sh` or PowerShell (Windows; the same
   script prints name and kind as NUL-separated pairs), capped at 500 entries
   per folder / 5,000 total / depth 40 (with a dim note when limited); rows
   carry a git letter from `git status --porcelain=v1 -z` (already in the
   panel's refresh); open uses `open` / `xdg-open` / `powershell`; copy path
-  uses `pbcopy` / `wl-copy` / `xclip`. Rename/delete notify `file-view` and
-  bump `files.refresh`.
+  uses `pbcopy` / `wl-copy` / `xclip`. Rename and cut-paste publish
+  `file-editor.moved`; every write bumps `files.refresh`.
 - `status-branch` — `workspace-status` plus: the branch in the bar becomes a
   `Popover` (anchor `bottom_left`, list min 200 / max 340 wide, max 320
   tall); opening reads `git for-each-ref --format=%(refname:short)
@@ -340,7 +338,8 @@ The new mods:
   labels in narrow panes. Untracked files are read whole and shown all-green
   (`readTextFile`, 400 KB / 4,000 lines cap); new/deleted files stay in one
   column whatever the width. The editor holds the working-tree file with the
-  same save-refusal contract as `file-view`. It keeps the pane's place in a
+  same save-refusal contract (a write is refused when the file changed since
+  it was read). It keeps the pane's place in a
   `VirtualListScrollHandle` (`track_scroll`, `scroll_to_item(i, "top")`) and
   learns the first row on screen from the `v_virtual_list` renderer's range
   (`on_item_click` names a clicked row; rows carry the working-tree `line`
@@ -355,9 +354,6 @@ The new mods:
   the editor (`the editor's .bg("#00000000")` lets it through), one line tall
   (`17.5` design px at font size 11), placed from the caret's line and the
   mirrored scroll.
-- `file-view` (≈200 lines): reads `shared("files.view")`; the editor's
-  language comes from the extension (ts/tsx→js, toml→yaml, …); read-only
-  for remote or >1 MiB files; `close()` releases the editor.
 
 Shared state contract (set by `setShared`, read with `shared`):
 
@@ -365,8 +361,11 @@ Shared state contract (set by `setShared`, read with `shared`):
   untracked, binary, commit, commitShort}` — `seq` grows with every publish
   so the pane reloads exactly when the target changes; `on` is the remote
   machine name or null.
-- `files.view` = `{seq, root, on, path}` — same growing-seq pattern; a
-  cleared target (`path: null`) closes the pane.
+- `file-editor.open` = `{tab, path, on, at}` — the editor's own, published by
+  a click in Files (an absolute path, since a tab's files may be another
+  machine's); `file-editor.shown` = `{[tab]: {path, on}}` is read back for the
+  lit row, and `file-editor.moved` = `{from, to, on, at, moves?}` carries
+  renames and cut-paste moves to it.
 - `files.clipboard` = `{on, cut, root, entries: [{name, path}]}` or null.
 - `files.refresh` = a growing number; the panels re-read the folder when it
   changes.
@@ -388,8 +387,7 @@ clipboard writes, `open` fallback, the byte-capped patch), `powershell`
 Art: every icon is a small SVG in the mod's own folder —
 `mods/git/*.svg` (branch, arrows, check, chevrons, close, copy, git, minus,
 plus, refresh, tag, undo), `mods/git-diff/*.svg` (chevron-left, disk, pencil),
-`mods/file-view/disk.svg`, `mods/files-menu/{chevron-down,chevron-right,
-file,folder}.svg`, `mods/tabs-git/win-{close,max,min,restore}.svg`. The forks
+`mods/files-menu/{chevron-down,chevron-right,file,folder}.svg`, `mods/tabs-git/win-{close,max,min,restore}.svg`. The forks
 also reference shipped assets on purpose: `mods/workspace-chrome/
 {spinner,branch,check,monitor,server}.svg`, `mods/pane/close.svg`,
 `mods/files/file.svg`. The commit graph is drawn
@@ -433,15 +431,16 @@ sets no fonts either.
 - The commit box commits on Cmd/Ctrl+Enter (plain Enter types a newline in
   the message); the placeholder text says "Enter to commit" — cosmetic.
 - Multi-machine: every git/file call carries `{on}` and runs on the space's
-  machine; files on another machine open read-only in `file-view`, and the
-  diff pane's `Edit` refuses them (`target.on`).
+  machine; files on another machine open in the tab's editor (which saves them through
+  its own shell script there), and the diff pane's `Edit` refuses them
+  (`target.on`).
 - The right panel's memory is per space and per mod copy
   (`localStorage`), not global: a brand-new space starts with the panel
   hidden — that is by design, the buttons open it.
 
 ## Done when
 
-1. `herdr-app check ~/.config/herdr-app/mods/<each of the seven>` passes
+1. `herdr-app check ~/.config/herdr-app/mods/<each mod>` passes
    (loads, renders once, exits 0).
 2. `layout.switch {name: "herdr-git"}` shows the window: brand bar, spaces
    and agents, tab bar with the two panel buttons, main panes with 30 px
@@ -454,8 +453,9 @@ sets no fonts either.
 4. Editing: `Edit` in the diff turns it into an editor, opening on the
    diff's row in the middle of the pane with a band on the caret's line that
    follows the caret; a save with the file changed underneath is refused with
-   an explanation; the Files panel's `file-view` pane does the same; rename
-   from the Files menu repoints the open editor, delete clears it.
+   an explanation; a click in the Files panel opens the file in the
+   third-party `file-editor` pane beside the terminal, where a rename from the
+   Files menu repoints the open file and a delete leaves it saying it is gone.
 5. Commit flow: `Commit` with nothing staged stages everything; `Pull &
    Push` works with an empty message (a real commit still needs one),
    rebases a diverged branch and pushes (with no upstream it publishes

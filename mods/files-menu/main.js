@@ -1,13 +1,13 @@
 // A lazy file browser for the focused pane's folder. Clicking a file hands it to
-// the file-view tab in the main area (shared("files.view")), like the git panel
-// hands a diff to git-diff -- it opens there as an editor; one view tab serves the
-// space (another click updates it in place), the same click on the shown file
-// closes the tab again and lands back on the tab the click came from, and a click
-// on a folder opens or closes it.
+// the tab's editor -- the `file-editor` mod, split in beside the focused pane when
+// the tab has none yet, which takes the file from shared("file-editor.open") --
+// and a click on a folder opens or closes it. The row of the file the editor
+// shows is lit (its shared("file-editor.shown")); a second click brings the
+// editor forward instead of opening the file again.
 // Rows are selectable: Cmd/Ctrl+click toggles one, Shift+click takes the range
 // from the last click, and the right-click menu acts on the whole selection.
-// The file's menu opens it (the system's default application, or the file-view
-// tab), renames it, copies/cuts it, pastes into the clicked folder, copies its
+// The file's menu opens it (the system's default application, or the editor),
+// renames it, copies/cuts it, pastes into the clicked folder, copies its
 // path, and deletes it; a folder's menu also makes files and folders, and the
 // tree's empty space has the whole-folder versions (new, paste).
 // Copy and cut leave their entries in shared("files.clipboard"); paste copies --
@@ -21,24 +21,25 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { spaces, panes, focused, exec, watchFolder, theme, window, props, openOverlay, closeOverlay, notify, run, shared, setShared } from "herdr";
 
-// The last folder a terminal named, so the file-view tab (a mod tab with no
-// terminal of its own) keeps the panel on the folder it was browsing.
+// The last folder a terminal named, so a tab holding only mod panes (the
+// editor, the diff) keeps the panel on the folder it was browsing.
 let lastTerm = null; // { cwd, on, space }
 
 function location() {
   const space = spaces().find(s => s.active), f = focused();
   const pane = f?.pane ? panes().find(p => p.pane === f.pane) : null;
   const on = f?.pane === null ? (f.terminal?.includes("/") ? f.terminal.split("/")[0] : null) : space?.machine ?? null;
-  // A mod pane (this panel itself, or the file-view tab) has no folder of its
+  // A mod pane (this panel itself, or the editor it opened) has no folder of its
   // own: keep following the tab's terminal, so opening a file never changes the
   // folder being browsed.
   if (pane && !pane.terminal) {
     const term = panes().find(p => p.tab === pane.tab && p.terminal);
     if (term?.cwd) { lastTerm = { cwd: term.cwd, on, space: space?.id }; return { cwd: term.cwd, on, space: space?.id }; }
-    // A mod tab holding no terminal (the file-view or git-diff tab this layout
-    // opens): the viewed file, else the compared diff, names its folder;
+    // A mod tab holding no terminal (the editor, or the git-diff tab this layout
+    // opens): the file the editor shows, else the compared diff, names its folder;
     // failing that, keep the last one a terminal named in this space.
-    const v = pane.mod === "file-view" ? shared("files.view")
+    const shown = pane.mod === "file-editor" ? shared("file-editor.shown")?.[pane.tab] : null;
+    const v = typeof shown?.path === "string" ? { root: dirOf(shown.path), on: shown.on ?? null }
       : pane.mod === "git-diff" ? shared("git.diff") : null;
     if (v?.root) return { cwd: v.root, on: v.on ?? on, space: space?.id };
     if (lastTerm && lastTerm.space === space?.id) return { cwd: lastTerm.cwd, on, space: space?.id };
@@ -231,7 +232,7 @@ async function pasteInto(clip, dir, on) {
     try { await transfer(src, dst, clip.cut, on); }
     catch (e) { throw new Error(`${name}: ${e?.message ?? e}`); }
   }
-  return { names: pairs.map((p) => p[2]), skipped: clip.entries.length - pairs.length };
+  return { names: pairs.map((p) => p[2]), pairs, skipped: clip.entries.length - pairs.length };
 }
 
 // Which of the selection's paths are gone (deleted or renamed elsewhere), so the
@@ -256,62 +257,35 @@ async function copyText(text) {
   return false;
 }
 
-// The file-view tab of this space, if one is up: the panel keeps a single view
-// tab, updated in place, rather than one per click.
-function viewTab() {
-  const space = spaces().find(s => s.active);
-  if (!space) return null;
-  const tabs = new Set(space.tabs.map(t => t.id));
-  return panes().find(p => p.mod === "file-view" && tabs.has(p.tab))?.tab ?? null;
+// The tab's editor (`file-editor`) pane, when the tab has one.
+function editorPane(tab) {
+  return tab ? panes().find(p => p.tab === tab && p.mod === "file-editor") ?? null : null;
 }
 
-// The tab this space shows: where a click in the panel came from, so closing the
-// file-view tab can go back there instead of to the tab beside it. Kept in module
-// scope because the context menu is another copy of this mod (see lastTerm).
-let viewFrom = null; // { space, tab }
-
-function shownTab() {
-  const space = spaces().find(s => s.active);
-  const tab = space?.tabs.find(t => t.active);
-  return space && tab ? { space: space.id, tab: tab.id } : null;
-}
-
-// Hands a file to the file-view tab, opening the tab when none is up yet and
-// updating (and showing) the one that is. The panel's click and the menu's
-// "Open in tab" share it. The sequence keeps growing so the tab reloads only
-// when the target changes; the tab takes the file's name.
+// Hands a file to the tab's editor: a pane of the `file-editor` mod, split in
+// beside the focused pane when the tab has none yet. The editor takes the file
+// from shared state, the way the Search panel asks it; the path is absolute,
+// since a tab's files may be on another machine. The panel's click and the
+// menu's "Open in Editor" share this.
 function showInPane(root, on, rel) {
-  const up = viewTab();
-  // A click from another tab is where a later close should land; one on the view
-  // tab itself (a second file) keeps the tab it was opened from.
-  const from = shownTab();
-  if (from && from.tab !== up) viewFrom = from;
-  setShared("files.view", { seq: (Number(shared("files.view")?.seq) || 0) + 1, root, on, path: rel });
-  const name = baseOf(rel);
-  if (up) {
-    run("tab.rename", { id: up, name });
-    run("tab.select", { id: up });
-  } else {
-    run("tab.new", { mod: "file-view", name });
-  }
+  const f = focused(), tab = f?.tab;
+  if (!tab) return;
+  const here = panes().filter(p => p.tab === tab);
+  const editor = here.find(p => p.mod === "file-editor");
+  const beside = here.find(p => p.pane === f.pane) ?? here[0];
+  if (!editor && !beside) return;
+  const path = `${root.replace(/\/+$/, "")}/${rel}`;
+  setShared("file-editor.open", { tab, path, on: on ?? null, at: Date.now() });
+  if (editor) run("pane.focus", { pane: editor.pane });
+  else run("pane.split", { pane: beside.pane, direction: "right", mod: "file-editor", props: { tab } });
 }
 
-// The file-view tab follows its file: a rename/move repoints the published
-// target, a delete takes it away (file-view keeps unsaved edits either way).
-function viewMoved(root, on, from, to) {
-  const shown = shared("files.view");
-  if (!shown?.path || shown.root !== root || (shown.on ?? null) !== (on ?? null)) return;
-  const abs = `${root}/${shown.path}`;
-  if (abs !== from && !abs.startsWith(`${from}/`)) return;
-  setShared("files.view", { seq: (Number(shown.seq) || 0) + 1, root, on, path: `${to.slice(root.length + 1)}${abs.slice(from.length)}` });
-}
-
-function viewGone(root, on, paths) {
-  const shown = shared("files.view");
-  if (!shown?.path || shown.root !== root || (shown.on ?? null) !== (on ?? null)) return;
-  const abs = `${root}/${shown.path}`;
-  if (!paths.some((p) => abs === p || abs.startsWith(`${p}/`))) return;
-  setShared("files.view", { seq: (Number(shown.seq) || 0) + 1, root: null, path: null });
+// The editor follows its files: a rename or move of one it has open, or of a
+// folder above it, takes its tabs along. A delete needs no word -- the editor
+// reads the file again every few seconds and says it is gone (keeping unsaved
+// text either way).
+function viewMoved(on, from, to, moves = null) {
+  setShared("file-editor.moved", { from, to, on: on ?? null, at: Date.now(), ...(moves ? { moves } : {}) });
 }
 
 export default class Files extends View {
@@ -463,10 +437,9 @@ export default class Files extends View {
     this.selected = new Set(this.order.slice(Math.min(at, from), Math.max(at, from) + 1));
   }
 
-  // A row's click: modifiers select, a plain click selects that one and keeps
-  // the old click behavior -- a folder opens or closes, a file opens in (or
-  // closes from) the file-view tab. The second press of a double-click is the
-  // first one again, so only the first acts.
+  // A row's click: modifiers select; otherwise it selects that one and acts --
+  // a folder opens or closes, a file goes to the tab's editor. The second press
+  // of a double-click is the first one again, so only the first acts.
   clickRow(rel, entry, e, cx) {
     if (e.modifiers.platform || e.modifiers.control) { this.toggleSelect(rel); cx.notify(); return; }
     if (e.modifiers.shift) { this.rangeSelect(rel); cx.notify(); return; }
@@ -494,36 +467,27 @@ export default class Files extends View {
       props: { fileMenu: { root: this.root, on: this.on, target: entry ? { rel, name: entry.name, dir: entry.dir } : null, selection } } });
   }
 
-  // ---- the file-view tab in the main area ----
+  // ---- the editor in the tab ----
 
-  // The file the file-view tab is showing, but only while that tab is up — a
-  // closed tab clears the row highlight.
+  // The file the tab's editor is showing (its `file-editor.shown`), as a path
+  // under this folder -- and only while the tab still has its editor pane up, so
+  // a closed one clears the row highlight. Absolute path in shared state; the
+  // row reads a relative one.
   shownTarget() {
-    const target = shared("files.view");
-    if (!target?.path) return null;
-    return viewTab() ? target : null;
+    const tab = focused()?.tab, s = tab ? shared("file-editor.shown")?.[tab] : null;
+    if (!this.root || typeof s?.path !== "string" || (s.on ?? null) !== (this.on ?? null)) return null;
+    const prefix = this.root.replace(/\/+$/, "") + "/";
+    if (!s.path.startsWith(prefix)) return null;
+    return editorPane(tab) ? { path: s.path.slice(prefix.length), root: this.root } : null;
   }
 
-  // Clicking the file the tab is already showing takes the view down again: the
-  // lit row reads as "on", so the same click toggles it off by closing the tab.
+  // A click on a file shows it in the tab's editor; a click on the one already
+  // shown brings the editor forward instead (the lit row reads as "on").
   pick(path, cx) {
     const shown = this.shownTarget();
-    if (shown && shown.path === path && shown.root === this.root) {
-      const tab = viewTab();
-      if (tab) {
-        // Closing a tab takes the one beside it by default. When the view tab is
-        // the one on screen, go back to the tab the click came from first (a
-        // background close leaves the shown tab alone).
-        const onScreen = shownTab(), from = viewFrom;
-        const back = onScreen && from && from.space === onScreen.space && from.tab !== tab
-          && spaces().some(s => s.id === from.space && s.tabs.some(t => t.id === from.tab));
-        if (onScreen?.tab === tab && back) run("tab.select", { id: from.tab });
-        run("tab.close", { id: tab });
-      }
-      cx.notify();
-      return;
-    }
-    showInPane(this.root, this.on, path);
+    const editor = shown?.path === path && shown.root === this.root ? editorPane(focused()?.tab) : null;
+    if (editor) run("pane.focus", { pane: editor.pane });
+    else showInPane(this.root, this.on, path);
     cx.notify();
   }
 
@@ -554,7 +518,7 @@ export default class Files extends View {
       close();
       openDefault(abs(tgt.rel), m.on).catch(e => notify({ title: `Cannot open ${tgt.name}`, body: String(e), level: "error" }));
     });
-    const viewItem = () => item("files-menu-view", "Open in tab", null, () => { close(); showInPane(m.root, m.on, tgt.rel); });
+    const viewItem = () => item("files-menu-view", "Open in Editor", null, () => { close(); showInPane(m.root, m.on, tgt.rel); });
     const renameItem = () => item("files-menu-rename", "Rename…", null, () => {
       close();
       openOverlay({ mod: "files-menu", kind: "dialog", width: 420, height: 190,
@@ -576,8 +540,12 @@ export default class Files extends View {
       const c = clip, dir = pasteDir;
       cx.spawn(async () => {
         try {
-          const { names } = await pasteInto(c, dir ? `${m.root}/${dir}` : m.root, m.on);
-          if (c.cut) setShared("files.clipboard", null);
+          const { names, pairs } = await pasteInto(c, dir ? `${m.root}/${dir}` : m.root, m.on);
+          if (c.cut) {
+            setShared("files.clipboard", null);
+            // A cut moved the editor's files (or the folders above them) too.
+            if (pairs.length) viewMoved(m.on, pairs[0][0], pairs[0][1], pairs.map(([from, to]) => ({ from, to })));
+          }
           bumpRefresh();
           notify(names.length ? { title: `Pasted ${items(names.length)}`, timeout: 1800 } : { title: "Nothing to paste", body: "The items are already in the target folder", timeout: 1800 });
         } catch (e) {
@@ -654,7 +622,7 @@ export default class Files extends View {
             const dir = dirOf(r.rel), from = `${r.root}/${r.rel}`, to = dir ? `${r.root}/${dir}/${name}` : `${r.root}/${name}`;
             if (await exists(to, r.on)) throw new Error(`"${name}" already exists`);
             await transfer(from, to, true, r.on);
-            viewMoved(r.root, r.on, from, to);
+            viewMoved(r.on, from, to);
             notify({ title: "Renamed", body: name, timeout: 1600 });
           }
         } else {
@@ -707,7 +675,6 @@ export default class Files extends View {
       const abs = d.entries.map((e) => `${d.root}/${e.rel}`);
       try {
         await deletePaths(abs, d.on);
-        viewGone(d.root, d.on, abs);
         bumpRefresh();
         notify({ title: `Deleted ${items(abs.length)}`, timeout: 1600 });
         closeOverlay(overlay);

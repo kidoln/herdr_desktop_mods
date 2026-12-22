@@ -18,7 +18,7 @@
 
 本仓库是 Herdr 的个性化扩展，包含两部分：
 
-- `mods/` 下的 9 个 mod：自己编写，或基于 Herdr 自带 mod 改编；
+- `mods/` 下的 8 个 mod：自己编写，或基于 Herdr 自带 mod 改编（第三方 mod 不在仓库里，见下）；
 - `layouts/herdr-git.json`：把它们组装成完整工作台的窗口布局（由自带 `main` 布局克隆而来）。
 
 仓库结构与 Herdr 的配置目录（默认 `~/.config/herdr-app/`）一一对应，可以按需复制进去使用。仓库只跟踪我们自己的文件；Herdr 自带的 mod、布局、窗口状态都不在其中（见 `.gitignore`）。Herdr 自带的功能（spaces、changes、pane、win98 等）不属于本项目。
@@ -31,17 +31,18 @@
 | ------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
 | 左侧栏 | 空间列表（`spaces-rail`）、Agents 列表（`agents-left`）、底部工具条（`workspace-chrome-rail`）；窄于 160px 时切换为图标栏（收起时为 52px） |
 | 顶部   | 标签栏（`tabs-git`）：标签 + Files / Git 面板开关；Git 开关带待处理文件数徽标                                                              |
-| 主区   | 终端 / diff / 编辑器 / 图片标签页，面板带常显的标题栏                                                                                      |
+| 主区   | 终端 / diff 标签页，面板带常显的标题栏；Files 里点开的文件在终端旁 split 出第三方 `file-editor` 编辑 / 预览 |
 | 右侧栏 | Files / Git 面板轮换（`files-menu`、`git`）                                                                                                |
 | 底部   | 状态栏（`status-branch`）：分支切换、实时目录、opencode / Claude Code 最后一条提问                                                         |
 
-### 9 个 mod
+### 8 个 mod
+
+文件不再由本仓库自己的编辑器标签页打开：Files 面板把文件交给第三方 mod `file-editor`（`stefanoginella/herdr-powertools`，另带 `editor-links`），在终端旁的 pane 里编辑 / 预览。
 
 | mod                     | 来源                             | 作用                                                                      |
 | ----------------------- | -------------------------------- | ------------------------------------------------------------------------- |
 | `git`                   | 全新                             | 源代码管理面板：提交框、Staged/Changes、分支与 upstream、提交历史图       |
 | `git-diff`              | 全新                             | diff 标签页：并排对比 / 单栏折叠，可从 diff 转入编辑                      |
-| `file-view`             | 全新                             | 文件编辑 / 图片查看标签页（从 Files 面板打开）                            |
 | `files-menu`            | 基于自带 `files` 改编            | 文件浏览器：多选、右键菜单、重命名/复制/粘贴/删除、类型图标、Git 状态标记 |
 | `status-branch`         | 基于自带 `workspace-status` 改编 | 状态栏：分支切换、实时目录、opencode / Claude Code 提问                   |
 | `agents-left`           | 基于自带 `agents` 改编           | 状态图标前置、去掉标题命令前缀的 Agents 列表                              |
@@ -72,23 +73,23 @@
 - 光标所在行在文字下方有一条色带，光标移动时跟随。
 - 单次对比有上限（600 KB patch / 4000 行）；二进制文件与远程机器上的文件不可编辑。
 
-#### `file-view` — 文件编辑 / 图片查看标签页
+#### 文件编辑 — 第三方 `file-editor`
 
-- 从 Files 面板点击文件在独立标签页打开；同一空间只有一个文件标签，换文件就地更新，标签名随文件名。文本文件是编辑器，头部右上角 `Save` 保存，同样带“读后被改动则拒绝”的保护。
-- PNG / JPEG / GIF / WebP / BMP / ICO / SVG 直接显示图片：默认缩放到面板内，点击图片或标题栏的 `1:1` / `Fit` 按钮在原始尺寸与适应窗口之间切换（原始尺寸超出面板时滚动查看）；像素尺寸从文件头读取。图片会复制到配置目录的 `data/file-view/` 下（保留最近 16 份），本机超过 32 MiB、远程超过 6 MiB 的图片不预览。
-- 文本文件大于 1 MiB 或位于其他机器时以只读方式打开（无法安全回写）。
-- 编辑器有未保存修改时，切换文件会等待而不是丢弃编辑；点击当前显示的文件会收起该标签页。
+- Files 面板点击文件，在该标签的终端旁 split 出 `file-editor` 的 pane（已有就复用）；同一标签里打开过的文件排成一排标签，头部是文件名，草稿与未保存内容重启不丢。编辑器是第三方 mod（`stefanoginella/herdr-powertools`），不随本仓库发布。
+- Markdown / CSV / SVG / HTML 源码与渲染预览切换（`Cmd+Shift+V`）；图片、PDF、Word / Excel 等文档也能直接预览。
+- 保存 `Cmd+S`，读后被别处改动则拒绝并提示；查找 `Cmd+F`、替换 `Cmd+Alt+F`、整行移动 `Alt+Up/Down`、注释 `Cmd+/` 等只在编辑器 pane 有焦点时生效（`keys.json` 的 `mod:file-editor` 段）。
+- 终端里 `Cmd+点击` 路径（`src/app.ts:42`、`src/app.ts:5-12`）由 `editor-links` 打开到那一行；编辑器打不开的（压缩包、字体、目录、不存在的文件）继续交给 Herdr 自己的打开方式。
 
 #### `files-menu` — 文件管理
 
-- 行选择：Cmd/Ctrl+单击多选、Shift+单击范围选择，右键菜单作用于整个选择；普通点击保持原行为（文件夹展开/收起，文件在 `file-view` 标签页打开/关闭）。
+- 行选择：Cmd/Ctrl+单击多选、Shift+单击范围选择，右键菜单作用于整个选择；普通点击：文件夹展开/收起，文件在终端旁的 `file-editor` 里打开。
 - 每个文件按类型显示自己的图标和主题色（Markdown、JSON、配置、样式、代码、脚本、数据库、图片、音视频、压缩包……），文件夹显示展开箭头；打开中的文件用强调色，删除确认框里的文件也带同样的图标。
-- 文件右键菜单：用系统缺省应用打开、在标签页中打开、重命名、复制、剪切、粘贴、复制路径、删除；文件夹菜单另有新建文件 / 新建文件夹；面板空白处是整目录的新建与粘贴。
+- 文件右键菜单：用系统缺省应用打开、在编辑器中打开、重命名、复制、剪切、粘贴、复制路径、删除；文件夹菜单另有新建文件 / 新建文件夹；面板空白处是整目录的新建与粘贴。
 - 写操作不覆盖已有文件：粘贴的重名文件得到 “ copy”，剪切带来的重名得到 “ 2”“ 3”…。
 - 剪贴板放在共享状态 `files.clipboard`，各面板副本都能用；跨机器粘贴会被禁用。
 - 行尾显示 Git 状态字母（A/M/D/U，来自 `git status --porcelain`，同样不打扰文件监视）。
-- 同一空间只保留一个 `file-view` 标签：点另一个文件就地更新并切到该标签，再点当前文件关闭标签页。
-- 重命名/删除会同步通知 `file-view` 标签（改名重指向、删除则清空）；操作完成后通过共享计数让其他副本一起刷新。
+- 每个标签一个编辑器 pane：点另一个文件在编辑器里加 / 切文件标签（`file-editor.shown` 把当前文件那一行点亮），再点当前文件把编辑器 pane 调到前面。
+- 重命名、以及剪切的粘贴，通过 `file-editor.moved` 让编辑器里打开的文件跟着改名；删除不用通知——编辑器每 5 秒重读一次，自己发现文件不在了，未保存的内容照留。操作完成后通过共享计数让其他副本一起刷新。
 
 #### `status-branch` — 状态栏
 
@@ -122,7 +123,7 @@
 
 ### 它们如何协作
 
-- **点开**：面板把目标写入共享状态（`git.diff` = 仓库 + 文件 + 模式，`files.view` = 文件），主区的 `git-diff` / `file-view` 标签页读取并显示；每个空间只保留一个同类标签，换目标就地更新并改标签名，还没有标签时新建一个。
+- **点开**：面板把目标写入共享状态（`git.diff` = 仓库 + 文件 + 模式，`file-editor.open` = 标签 + 绝对路径），主区的 `git-diff` 标签页和标签里的 `file-editor` pane 读取并显示；diff 每个空间只保留一个标签，编辑器每个标签一个 pane。
 - **再点关闭**：点击正在显示的同一文件会关闭对应标签页，同一个点击就是开关。
 - **侧栏**：`spaces-rail` 与 `workspace-chrome-rail` 按侧栏宽度（<160px）判断是否进入图标栏；宽度由布局本身决定，拖动边缘也会触发。
 - **徽标与提示**：`git` 把待处理数写进 `git.counts`，标签栏据此显示徽标；`status-branch` 直接读 opencode 的 SQLite / Claude Code 的会话文件，显示最后一条提问和整段会话消息。
@@ -145,7 +146,8 @@ herdr-app do layout.switch --name herdr-git
 ```
 
 - mod 随存随热重载，通常无需重启 Herdr。
-- 卸载：删掉复制进去的 9 个 mod 文件夹和 `layouts/herdr-git.json` 即可，不影响 Herdr 自带功能。
+- 编辑器不是本仓库的 mod：另装第三方 `file-editor` 与 `editor-links`（`stefanoginella/herdr-powertools` 的 `packages/file-editor`，把其中 `mods/*` 复制进配置目录，并把它的 `keys.json` 两个 `mod:file-editor` 段并进你的）。不装也能用，只是点和 Cmd+点击都不会打开文件。
+- 卸载：删掉复制进去的 8 个 mod 文件夹和 `layouts/herdr-git.json` 即可，不影响 Herdr 自带功能。
 - 也可以把这个仓库当作自己配置目录的版本管理（两者结构同构）：
 
   ```sh
@@ -177,7 +179,7 @@ herdr-app do layout.switch --name herdr-git
 
 A personal extension pack for Herdr, in two parts:
 
-- nine mods under `mods/`: written from scratch, or forked from Herdr's own mods;
+- eight mods under `mods/`: written from scratch, or forked from Herdr's own mods (third-party mods are not tracked here: see below);
 - `layouts/herdr-git.json`: a window layout that assembles them into a full workspace (a clone of the shipped `main` layout).
 
 The repository mirrors the Herdr config folder (default `~/.config/herdr-app/`), so its files can be copied straight into place. Only this project's files are tracked; Herdr's own mods, layouts and window state stay out (see `.gitignore`). Herdr's built-in pieces (spaces, changes, pane, win98, …) are not part of this project.
@@ -194,13 +196,14 @@ The window looks like this:
 | Right panel  | Files / Git stack (`files-menu`, `git`)                                                                                                                        |
 | Bottom       | Status bar (`status-branch`): branch switch, live folder, the last opencode / Claude Code prompt                                                               |
 
-### The nine mods
+### The eight mods
+
+Files no longer open in an editor tab of this repository: the Files panel hands them to the third-party `file-editor` mod (`stefanoginella/herdr-powertools`, with `editor-links`), which edits and previews them in a pane beside the terminal.
 
 | mod                     | Origin                     | What it does                                                                           |
 | ----------------------- | -------------------------- | -------------------------------------------------------------------------------------- |
 | `git`                   | new                        | Source Control panel: commit box, Staged/Changes, branch + upstream, commit graph      |
 | `git-diff`              | new                        | Diff tab: side-by-side / folded one-column, can turn into an editor                    |
-| `file-view`             | new                        | File editing / image viewing tab (opened from the Files panel)                         |
 | `files-menu`            | fork of `files`            | File browser: selection, context menu, rename/copy/paste/delete, type icons, Git marks |
 | `status-branch`         | fork of `workspace-status` | Status bar: branch switch, live folder, opencode / Claude Code prompt                  |
 | `agents-left`           | fork of `agents`           | Agents list with the status chip leading each row and command prefixes stripped        |
@@ -231,23 +234,23 @@ The window looks like this:
 - The caret's line carries a band behind the text, which follows the caret as it moves.
 - Bounds: 600 KB patch / 4000 lines per comparison; binary files and files on another machine cannot be edited.
 
-#### `file-view` — the file editing / image viewing tab
+#### File editing — the third-party `file-editor`
 
-- Opens from a click in the Files panel as its own tab; one view tab serves the space, updated in place as another file is picked and named after the file. Text files open in the editor; `Save` sits in the header, with the same "refuse if changed on disk" contract.
-- PNG / JPEG / GIF / WebP / BMP / ICO / SVG files show the picture itself: it fits the pane by default, and clicking the image or the header's `1:1` / `Fit` chip toggles between its own pixel size (scrolling whatever does not fit) and fitting; the pixel size is read from the file header. Images are copied into `data/file-view/` under the config folder (the last 16 copies are kept); files above 32 MiB locally or 6 MiB on another machine are not previewed.
-- Text files above 1 MiB, or on another machine, open read-only (a save could not round-trip).
-- A file picked while the editor is modified waits instead of discarding edits; clicking the file the tab already shows closes it.
+- A click in the Files panel splits a `file-editor` pane in beside the tab's terminal (reused when the tab has one); the files opened in that tab sit as a strip of tabs, each named after its file, and drafts survive a restart. The editor is a third-party mod (`stefanoginella/herdr-powertools`) and is not published with this repository.
+- Markdown / CSV / SVG / HTML switch between source and a rendered preview (`Cmd+Shift+V`); images, PDFs and Word / Excel documents are previewed too.
+- `Cmd+S` saves and refuses a file changed on disk since it was read; find `Cmd+F`, replace `Cmd+Alt+F`, line moves `Alt+Up/Down` and comment `Cmd+/` apply while the editor pane has the keyboard (the `mod:file-editor` section of `keys.json`).
+- In a terminal, `Cmd+click` on a path (`src/app.ts:42`, `src/app.ts:5-12`) opens it at that line through `editor-links`; what the editor cannot show (archives, fonts, folders, missing files) passes on to Herdr's own opener.
 
 #### `files-menu` — the file manager
 
-- Row selection: Cmd/Ctrl+click toggles, Shift+click takes a range, and the right-click menu acts on the whole selection; a plain click keeps the original behavior (folders open/close, files open in the `file-view` tab / close from it).
+- Row selection: Cmd/Ctrl+click toggles, Shift+click takes a range, and the right-click menu acts on the whole selection; a plain click opens or closes a folder, or shows a file in the tab's `file-editor` pane.
 - Every file carries its own type icon and theme color (Markdown, JSON, config, styles, code, scripts, databases, images, audio/video, archives, …), a folder its chevron; the opened file is drawn in the accent color, and the delete dialog uses the same icons.
 - A file's menu: open with the default app, open in a tab, rename, copy, cut, paste, copy path, delete; a folder's menu also creates files and folders; the tree's empty space offers the whole-folder versions.
 - Writes never overwrite: a pasted copy takes " copy", a name a cut brings along takes " 2", " 3", ….
 - The clipboard lives in shared state (`files.clipboard`), so every copy sees it; pasting across machines is disabled.
 - Git status letters (A/M/D/U) are shown on rows (from `git status --porcelain`, again without disturbing the folder watcher).
-- One `file-view` tab serves the space: picking another file updates it in place and shows it, and clicking the shown file closes the tab.
-- Renames and deletes tell the `file-view` tab (repoint or clear); the other copies refresh through a shared counter.
+- One editor pane per tab: picking another file adds or shows its tab in the editor (`file-editor.shown` lights the row of the file it shows), and clicking the shown file brings the editor pane forward.
+- Renames and cut-and-paste moves reach the editor as `file-editor.moved`, which renames the files it has open; a delete needs no word — the editor reads the file again every five seconds, finds it gone and keeps the unsaved text. The other copies refresh through a shared counter.
 
 #### `status-branch` — the status bar
 
@@ -281,7 +284,7 @@ The window looks like this:
 
 ### How they work together
 
-- **Click to open**: a panel publishes its target into shared state (`git.diff` = repo + path + mode, `files.view` = file), and the `git-diff` / `file-view` tab in the main area reads it; one tab of each kind serves a space, updating it in place and renaming it when the target changes, and opening a new tab when none is up.
+- **Click to open**: a panel publishes its target into shared state (`git.diff` = repo + path + mode, `file-editor.open` = tab + absolute path), and the `git-diff` tab and the tab's `file-editor` pane read it; one diff tab serves a space, one editor pane each tab.
 - **Click again to close**: clicking the file already shown closes that tab, so the same click is a toggle.
 - **Sidebar**: `spaces-rail` and `workspace-chrome-rail` go by the sidebar's width (below 160px) rather than a flag, so dragging the edge into the rail works too; folding sets it to 52px.
 - **Badge and prompt**: `git` publishes its pending counts into `git.counts`, which the tab bar badges; `status-branch` reads opencode's SQLite and Claude Code's session files directly for the last prompt and the session's messages.
@@ -304,6 +307,7 @@ herdr-app do layout.switch --name herdr-git
 ```
 
 - Mods hot-reload on save — no Herdr restart needed.
+- The editor is not one of these mods: install the third-party `file-editor` and `editor-links` (`packages/file-editor` of `stefanoginella/herdr-powertools`, its `mods/*` copied into the config folder and its two `mod:file-editor` sections of `keys.json` merged into yours). Without it nothing opens on a click or a Cmd+click; the rest works.
 - To remove: delete the copied mod folders and `layouts/herdr-git.json`; nothing else is touched.
 - Or keep this repository as the version control of your own config folder (the trees match):
 
