@@ -33,6 +33,14 @@ item. `HISTORY = false` beside the `DIFF` constants turns the item off, and
 `git-diff.open`. Nothing else in either mod differs from upstream; a `diff -r`
 against the same commit shows just this.
 
+## Local default: Markdown preview
+
+A newly opened Markdown file (`.md`, `.markdown`, `.mdx`) starts in the rendered
+preview instead of the text editor (`main.js`, `load()`: `o.preview ?? previews.format(o.path) === "markdown"`).
+Restored tabs keep their stored `preview` value, and an explicit request still wins.
+The diff pane's Open button (`mods/git-diff/main.js`) asks for `preview: true` for Markdown
+instead of selecting a line, so it lands on the preview too (even from text mode).
+
 ## Not upstream
 
 - `gpui-kit.d.ts` and `jsconfig.json` are written by Herdr on start; they are

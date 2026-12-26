@@ -390,6 +390,15 @@ export default class FileEditor extends View {
       if (show) {
         if (this.doc(d.side) !== d || o.select) this.finishCsv(this.doc(d.side), cx);
         if (!o.temporary) d.temporary = false;
+        // An explicit request for the preview (for example Open from the diff pane) switches
+        // a text-mode file back to its rendered page.
+        if (o.preview === true && d.state && !d.preview) {
+          d.preview = true; d.place = null; d.picked = "";
+          d.side.find.replacing = false;
+          if (!d.markdown) d.side.find.open = false;
+          this.refreshPreview(d, cx, d.kind === "html");
+          this.store();
+        }
         // Where it is, also when asked for aside: a double click asks twice.
         this.show(d, cx, grab);
         reveal(d);
@@ -405,7 +414,9 @@ export default class FileEditor extends View {
       base: o.base ?? null, // the file's text as last read or saved: what a save must still find there. null: no file
       text: draft ?? "", prev: draft ?? "", // preserve a restored draft even before the file is read
       dirty: draft !== null && draft !== (o.base ?? null), readonly: null, // or why, as the pane says it
-      preview: Boolean(o.preview), error: null,
+      // A newly opened Markdown file starts in its rendered preview; a restored tab keeps its
+      // stored `preview` (true or false), and an explicit request wins.
+      preview: Boolean(o.preview ?? previews.format(o.path) === "markdown"), error: null,
       info: null, stats: null, media: null, mediaError: null, page: 1, csvPage: 0, csvColumnPage: 0,
       csvWidths: o.csvWidths && typeof o.csvWidths === "object" ? o.csvWidths : null,
       wrap: o.wrap !== false, // long lines wrapped (the default), or scrolled sideways
@@ -1452,7 +1463,7 @@ export default class FileEditor extends View {
       cx.spawn(async cx => {
         await step(cx);
         if (shared(OPEN)?.at === o.at) setShared(OPEN, null);
-        if (Date.now() - o.at < FRESH) this.load({ path: o.path, on: o.on ?? null, select: o.select ?? null, temporary: o.temporary === true, aside: o.aside === true, keep: o.keep === true }, cx);
+        if (Date.now() - o.at < FRESH) this.load({ path: o.path, on: o.on ?? null, select: o.select ?? null, preview: o.preview, temporary: o.temporary === true, aside: o.aside === true, keep: o.keep === true }, cx);
         cx.notify();
       });
     }

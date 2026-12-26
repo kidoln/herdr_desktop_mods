@@ -290,9 +290,13 @@ export default class GitDiff extends View {
     const me = here.find((p) => p.pane === f.pane) ?? here.find((p) => p.mod === "git-diff") ?? here[0];
     // The row clicked last, else the first one on screen: the same line Edit opens on.
     const line = Math.round(this.cursorLine ?? this.viewTop ?? 1) || 1;
+    const path = `${target.root}/${target.path}`;
+    // Markdown opens as its rendered preview, like a fresh open in Files: selecting a line
+    // would switch the editor back to the text.
+    const markdown = /\.(md|markdown|mdx)$/i.test(path);
     setShared(`${EDITOR}.open`, {
-      tab, path: `${target.root}/${target.path}`, on: target.on ?? null, at: Date.now(),
-      select: { line, start: 0, end: 0 },
+      tab, path, on: target.on ?? null, at: Date.now(),
+      ...(markdown ? { preview: true } : { select: { line, start: 0, end: 0 } }),
     });
     if (inline) run("pane.focus", { pane: inline.pane });
     else if (me) run("pane.split", { pane: me.pane, direction: "right", mod: EDITOR, props: { tab } });
